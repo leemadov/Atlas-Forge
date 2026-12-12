@@ -6,3 +6,8 @@ __pycache__/
 *.pt
 *.db
 dist/
+*.onnx
+*.gguf
+*.trace.json
+*.model
+*.log

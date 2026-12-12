@@ -183,7 +183,21 @@ class Trace(QWidget):
         self.pos = QSlider(Qt.Horizontal)
         self.pos.valueChanged.connect(self.showevent)
         self.hist = plot("Activation distribution · sampled")
-        self.heat = plot("Attention · first head")
+        self.heat = plot("Attention")
+        self.signal_choice = combo(
+            [
+                "Attention",
+                "Head entropy",
+                "Neurons",
+                "Expert routing",
+                "Gradient flow",
+                "Output bytes",
+                "CUDA allocation",
+            ]
+        )
+        self.signal_choice.currentIndexChanged.connect(
+            lambda _: self.showevent(self.pos.value())
+        )
         self.timing = plot("Layer time · ms")
         self.detail = label("Run a model to capture activations.", "muted")
         self.detail.setWordWrap(True)
@@ -221,6 +235,7 @@ class Trace(QWidget):
                 label("Atlas Trace", "brand"),
                 self.status,
                 None,
+                self.signal_choice,
                 self.save,
                 self.openbutton,
                 pad=12,
@@ -363,15 +378,52 @@ class Trace(QWidget):
             )
         )
         self.heat.clear()
-        if "heat" in e:
+        choice = self.signal_choice.currentText()
+        self.heat.invertY(choice == "Attention")
+        self.heat.setTitle(
+            f"Attention · head {e.get('head', 0)}" if choice == "Attention" else choice
+        )
+        if choice == "Attention" and "heat" in e:
             im = pg.ImageItem(np.array(e["heat"]), axisOrder="row-major")
             im.setColorMap(pg.colormap.get("viridis"))
             self.heat.addItem(im)
-            self.heat.invertY(True)
         else:
-            self.heat.addItem(
-                pg.TextItem("Select an attention layer", color=T["muted"])
+            field = {
+                "Gradient flow": "grad",
+                "Output bytes": "bytes",
+                "CUDA allocation": "allocated",
+            }.get(choice)
+            values = (
+                [a.get(field, np.nan) for a in step]
+                if field
+                else e.get(
+                    {
+                        "Head entropy": "entropy",
+                        "Neurons": "neurons",
+                        "Expert routing": "routes",
+                    }.get(choice),
+                    [],
+                )
             )
+            if len(values) and np.isfinite(values).any():
+                self.heat.addItem(
+                    pg.BarGraphItem(
+                        x=list(range(len(values))),
+                        height=values,
+                        width=0.8,
+                        brush=T["accent"],
+                        pen=None,
+                    )
+                )
+                self.heat.setToolTip(
+                    "  ".join(f"{n} = {v:.5g}" for n, v in enumerate(values))
+                )
+            else:
+                self.heat.setToolTip("")
+                self.heat.addItem(
+                    pg.TextItem("Unavailable for this call", color=T["muted"])
+                )
+        self.heat.enableAutoRange()
         ids = {
             a["step"]: a.get("token")
             for a in self.events[: j + 1]

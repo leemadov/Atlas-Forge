@@ -1,0 +1,144 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from worker import execute, AtlasModel, torch
+from graph import preset, analyze, hf, QUANT, export
+from formats import train_tokenizer, encode, decode, convert, load_state
+from safetensors.torch import load_file
+from experiments import run_task, diagnose, compare
+
+
+def run(g, **options):
+    return execute(g, emit=lambda **msg: None, benchmark=True, **options)
+
+
+class Research(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.addCleanup(self.home.cleanup)
+        self.d = Path(self.home.name)
+        self.g = preset()
+
+    def test_exact_resume(self):
+        args = dict(
+            mode="Training",
+            lr=0.002,
+            schedule="Cosine",
+            dataset="sample",
+            validation_batches=2,
+        )
+        path = str(self.d / "checkpoint.safetensors")
+        baseline = run(self.g, steps=5, **args)
+        a = run(self.g, steps=2, checkpoint=path, **args)
+        b = run(self.g, steps=3, resume=path, **args)
+        self.assertEqual(a["losses"] + b["losses"], baseline["losses"])
+        self.assertEqual(b["evaluation"], baseline["evaluation"])
+        with self.assertRaisesRegex(ValueError, "match"):
+            run(self.g, steps=1, resume=path, **dict(args, lr=0.01))
+
+    def test_formats(self):
+        for fmt in QUANT:
+            g = dict(self.g, quant=fmt)
+            r = run(g, steps=2, mode="Training", warm=0)
+            self.assertTrue(0 <= r["evaluation"]["accuracy"] <= 1)
+        path = str(self.d / "packed.safetensors")
+        convert(self.g, "", path)
+        torch.manual_seed(42)
+        model = AtlasModel(dict(self.g, ternary=True))
+        restored = AtlasModel(self.g)
+        restored.load_state_dict(load_state(load_file(path), self.g))
+        x = torch.arange(16)[None]
+        torch.testing.assert_close(restored(x), model(x))
+
+    def test_research_layers_and_trace(self):
+        from graph import node
+
+        for kind in ("State space", "Local attention"):
+            g = preset()
+            g["nodes"][2] = node(2, kind, [1])
+            model = AtlasModel(g)
+            self.assertEqual(
+                analyze(g)["params"], sum(x.numel() for x in model.parameters())
+            )
+            self.assertTrue(compare(g, self.g, 1, 16)["changes"])
+            ns = {}
+            exec(export(g), ns)
+            self.assertEqual(
+                ns["AtlasModel"]()(torch.arange(16)[None]).shape, (1, 16, 256)
+            )
+        messages = []
+        execute(
+            preset(3),
+            mode="Training",
+            steps=1,
+            capture_head=1,
+            emit=lambda **m: messages.append(m),
+        )
+        events = messages[1]["events"]
+        self.assertEqual(events[1]["head"], 1)
+        self.assertEqual(sum(events[2]["routes"]), 128)
+        self.assertAlmostEqual(sum(x["time_share"] for x in diagnose(events)), 1)
+
+    def test_tokenizers_and_conversion(self):
+        data = self.d / "data.txt"
+        data.write_text("this is a training example for atlas forge.\n" * 60)
+        for ext in (".model", ".json"):
+            path = str(self.d / ("tokenizer" + ext))
+            vocab = train_tokenizer(data, path, 300 if ext == ".json" else 40)
+            self.assertEqual(decode(encode("atlas", path), path), "atlas")
+            if ext == ".model":
+                from gguf import GGUFReader
+
+                g = hf(
+                    dict(
+                        model_type="llama",
+                        hidden_size=16,
+                        num_attention_heads=2,
+                        num_hidden_layers=1,
+                        vocab_size=vocab,
+                        intermediate_size=32,
+                    )
+                )
+                target = str(self.d / "model.gguf")
+                convert(g, "", target, tokenizer=path)
+                reader = GGUFReader(target)
+                self.assertEqual(len(reader.tensors), 12)
+                del reader
+        import onnx
+        from onnx.reference import ReferenceEvaluator
+
+        torch.manual_seed(42)
+        m = AtlasModel(self.g)
+        x = torch.arange(32)[None]
+        target = str(self.d / "atlas.onnx")
+        convert(self.g, "", target)
+        y = ReferenceEvaluator(onnx.load(target)).run(None, {"inputs": x.numpy()})[0]
+        torch.testing.assert_close(torch.tensor(y), m(x), rtol=1e-4, atol=1e-5)
+
+    def test_calibration(self):
+        for kind in ("GPTQ", "AWQ"):
+            target = str(self.d / (kind + ".safetensors"))
+            job = dict(g=self.g, batch=1, seq=8, dataset="sample", validation_batches=1)
+            report = run_task(
+                "Calibrate", job, dict(target=target, algorithm=kind), lambda **m: None
+            )
+            self.assertTrue(report["calibration_mse"])
+            self.assertGreater(
+                run(self.g, weights=target, steps=1)["evaluation"]["loss"], 0
+            )
+
+    def test_sweep(self):
+        job = dict(
+            g=self.g, batch=1, seq=8, steps=1, warm=0, mode="Training", dataset="sample"
+        )
+        self.assertEqual(len(run_task("Optimize", job, {}, lambda **m: None)), 3)
+        self.assertEqual(len(run_task("Research", job, {}, lambda **m: None)), 4)
+        self.assertIn(
+            "estimated_seconds",
+            run_task("Predict", job, {"budget": 100000000}, lambda **m: None),
+        )
+        out = run_task(
+            "Playground", job, dict(prompt="atlas", temperature=0.9), lambda **m: None
+        )
+        self.assertEqual(len(out["top_probabilities"]), 1)

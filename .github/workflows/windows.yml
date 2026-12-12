@@ -22,7 +22,7 @@ jobs:
         run: python packaging/build.py
       - name: Test the packaged worker and Qt application
         working-directory: dist/Atlas Forge
-        run: .\runtime\python.exe -B -X utf8 -m unittest -v test_forge test_mcp
+        run: .\runtime\python.exe -B -X utf8 -m unittest -v test_forge test_mcp test_research
       - name: Start desktop executable
         working-directory: dist/Atlas Forge
         shell: pwsh

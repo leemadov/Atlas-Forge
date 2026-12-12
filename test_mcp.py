@@ -35,6 +35,10 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                         "inspect_graph",
                         "export_pytorch",
                         "run_model",
+                        "create_variant",
+                        "compare_graphs",
+                        "start_training",
+                        "training_status",
                     },
                 )
                 self.assertIn(
@@ -50,6 +54,28 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
                 )
                 info = await client.call_tool("inspect_graph", {"ternary": True})
                 self.assertEqual(info.structuredContent["analysis"]["params"], 98688)
+                variant = info.structuredContent["architecture"]
+                variant["nodes"][2]["config"]["kv"] = 2
+                self.assertTrue(
+                    (
+                        await client.call_tool(
+                            "create_variant",
+                            {"name": "test", "architecture": variant, "persist": True},
+                        )
+                    ).isError
+                )
+                self.assertFalse(
+                    (
+                        await client.call_tool(
+                            "create_variant", {"name": "test", "architecture": variant}
+                        )
+                    ).isError
+                )
+                diff = await client.call_tool(
+                    "compare_graphs", {"left": "Atlas Mini", "right": "test"}
+                )
+                self.assertLess(diff.structuredContent["delta"]["params"], 0)
+                self.assertTrue((await client.call_tool("start_training", {})).isError)
                 r = await client.call_tool(
                     "run_model",
                     {"dataset": "corpus", "ternary": True, "steps": 2, "trace": True},

@@ -19,13 +19,57 @@ def ternary_weight(weight):
     )
 
 
+def low_precision(w, mode):
+    if mode == "Dense":
+        return w
+    if mode == "Ternary":
+        return ternary_weight(w)
+    with torch.no_grad():
+        x = w.float()
+        if mode == "Binary":
+            q = torch.where(x >= 0, 1.0, -1.0) * x.abs().mean(-1, keepdim=True)
+        elif mode == "FP8":
+            scale = x.abs().amax(-1, keepdim=True).clamp_min(1e-8) / 448
+            q = (x / scale).clamp(-448, 448).to(torch.float8_e4m3fn).float() * scale
+        elif mode == "FP4":
+            scale = x.abs().amax(-1, keepdim=True).clamp_min(1e-8) / 6
+            levels = x.new_tensor([0, 0.5, 1, 1.5, 2, 3, 4, 6])
+            indices = torch.bucketize(
+                (x / scale).abs(), (levels[1:] + levels[:-1]) * 0.5
+            )
+            q = x.sign() * levels[indices] * scale
+        else:
+            bits = {"INT2": 2, "INT4": 4, "INT8": 8}[mode]
+            lo = x.amin(-1, keepdim=True)
+            scale = (x.amax(-1, keepdim=True) - lo).clamp_min(1e-8) / (2**bits - 1)
+            q = lo + ((x - lo) / scale).round().clamp(0, 2**bits - 1) * scale
+    return (
+        q.to(w.dtype) + (w - w.detach()) if torch.is_grad_enabled() else q.to(w.dtype)
+    )
+
+
+def pack_ternary(w):
+    scale = w.float().abs().mean(-1, keepdim=True).clamp_min(1e-8)
+    codes = ((w.float() / scale).round().clamp(-1, 1) + 1).byte()
+    a, b, c, d = (
+        F.pad(codes, (0, (-w.size(1)) % 4)).reshape(w.size(0), -1, 4).unbind(-1)
+    )
+    return (a | (b << 2) | (c << 4) | (d << 6)), scale
+
+
+def unpack_ternary(packed, scale, width):
+    bits = torch.stack([(packed >> i) & 3 for i in (0, 2, 4, 6)], -1).flatten(1)[
+        :, :width
+    ]
+    return (bits.float() - 1) * scale
+
+
 class Projection(nn.Linear):
     ternary = False
+    quant = "Dense"
 
     def forward(self, x):
-        return F.linear(
-            x, ternary_weight(self.weight) if self.ternary else self.weight, self.bias
-        )
+        return F.linear(x, low_precision(self.weight, self.quant), self.bias)
 
 
 class Attention(nn.Module):
@@ -67,7 +111,10 @@ class Attention(nn.Module):
             )
         probs = scores.softmax(dim=-1)
         if self.capture:
-            self.weights = probs[0, 0, :64, :64].detach().clone()
+            self.head = min(getattr(self, "capture_head", 0), self.heads - 1)
+            self.weights = probs[0, self.head, :64, :64].detach().clone()
+            sample = probs[0, :32, :64].detach().float()
+            self.entropy = -(sample * sample.clamp_min(1e-20).log()).sum(-1).mean(-1)
         return self.output((probs @ v).transpose(1, 2).reshape(b, s, w))
 
 
@@ -109,6 +156,10 @@ class MoE(nn.Module):
     def forward(self, x):
         values, ids = self.router(x).topk(self.top)
         weights = values.softmax(-1)
+        if getattr(self, "capture", False):
+            self.routes = torch.bincount(
+                ids.detach().flatten(), minlength=len(self.experts)
+            )
         y = torch.zeros_like(x)
         for i, expert in enumerate(self.experts):
             batch, token, rank = torch.where(ids == i)
@@ -120,6 +171,36 @@ class MoE(nn.Module):
         return y
 
 
+class StateSpace(nn.Module):
+    """Stable diagonal linear recurrence with a learned readout."""
+
+    def __init__(self, width):
+        super().__init__()
+        self.decay = nn.Parameter(torch.zeros(width))
+        self.mix = Projection(width, width, bias=False)
+
+    def forward(self, x):
+        carry = torch.zeros_like(x[:, 0])
+        a = self.decay.sigmoid()
+        output = []
+        for token in x.unbind(1):
+            carry = a * carry + (1 - a) * token
+            output.append(carry)
+        return self.mix(torch.stack(output, 1))
+
+
+class LocalAttention(nn.Module):
+    def __init__(self, d, heads, window):
+        super().__init__()
+        self.block = Attention(d, heads, heads, True)
+        self.window = window
+
+    def forward(self, x):
+        return torch.cat(
+            [self.block(chunk) for chunk in x.split(self.window, dim=1)], 1
+        )
+
+
 class Add(nn.Module):
     def forward(self, x, skip):
         return x + skip
@@ -127,6 +208,10 @@ class Add(nn.Module):
 
 def layer(kind, width_in, config, custom):
     d, c = width_in, config
+    if kind == "State space":
+        return StateSpace(d)
+    if kind == "Local attention":
+        return LocalAttention(d, **c)
     if kind == "Embedding":
         return nn.Embedding(c["vocab"], c["width"])
     if kind == "Linear":
@@ -166,10 +251,12 @@ class AtlasModel(nn.Module):
                 layer(n["kind"], d, n["config"], custom) for _ in range(count)
             )
 
-        if graph.get("ternary", False):
-            for block in self.modules():
+        default = "Ternary" if graph.get("ternary") else graph.get("quant", "Dense")
+        for n in self.nodes:
+            for block in self.blocks[str(n["id"])].modules():
                 if isinstance(block, Projection):
-                    block.ternary = True
+                    block.quant = n.get("quant", default)
+                    block.ternary = block.quant == "Ternary"
 
     def forward(self, inputs):
         outputs = {}

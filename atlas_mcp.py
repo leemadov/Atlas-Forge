@@ -5,7 +5,8 @@ import asyncio
 import json
 import os
 from pathlib import Path
-import sys
+import sys, re, uuid
+from experiments import compare, diagnose
 from typing import Literal, Any
 from mcp.server.fastmcp import FastMCP
 from graph import analyze, preset, export
@@ -19,6 +20,9 @@ graphs = {preset(i)["name"]: preset(i) for i in range(4)}
 datasets = {"synthetic": "synthetic", "sample": "sample"}
 checkpoints = {"initial": ""}
 lock = asyncio.Lock()
+jobs = {}
+graph_output = None
+allow_jobs = False
 
 
 def resolve(graph, ternary=None):
@@ -27,6 +31,7 @@ def resolve(graph, ternary=None):
     g = dict(graphs[graph])
     if ternary is not None:
         g["ternary"] = ternary
+        g["quant"] = "Ternary" if ternary else "Dense"
     if len(g["nodes"]) > 128 or any(n["kind"] == "Custom" for n in g["nodes"]):
         raise ValueError("MCP accepts up to 128 built-in nodes only")
     return g
@@ -79,13 +84,16 @@ async def run_model(
     checkpoint: str = "initial",
     mode: Literal["Training", "Inference", "Generate"] = "Inference",
     device: Literal["CPU", "CUDA"] = "CPU",
-    precision: Literal["FP32", "BF16"] = "FP32",
+    precision: Literal["FP32", "BF16", "FP16"] = "FP32",
     ternary: bool | None = None,
     batch: int = 2,
     seq: int = 32,
     steps: int = 5,
     warm: int = 2,
     trace: bool = False,
+    lr: float = 0.001,
+    schedule: Literal["Constant", "Cosine", "Linear", "Step"] = "Constant",
+    seed: int = 42,
 ) -> dict[str, Any]:
     """Benchmark a model or capture a bounded trace summary. Training is ephemeral. No raw inputs or token sequences are returned."""
     if not (
@@ -112,6 +120,9 @@ async def run_model(
         device=device,
         precision=precision,
         benchmark=not trace,
+        lr=lr,
+        schedule=schedule,
+        seed=seed,
         weights=checkpoints[checkpoint],
         dataset=datasets[dataset],
     )
@@ -169,8 +180,99 @@ async def run_model(
     if result is None or proc.returncode:
         raise RuntimeError("Model worker failed")
     result.pop("tokens", None)
+    result.pop("probabilities", None)
     result["estimated_forward_flops_per_second"] = result.pop("rate")
-    return dict(result=result, trace=summary)
+    return dict(result=result, trace=summary, diagnostics=diagnose(summary))
+
+
+@server.tool()
+def create_variant(
+    name: str, architecture: dict[str, Any], persist: bool = False
+) -> dict[str, Any]:
+    """Register a new graph in memory from inspect_graph output with edits. Persistence needs --graph-output and never overwrites."""
+    if (
+        len(graphs) >= 64
+        or name in graphs
+        or not re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", name)
+    ):
+        raise ValueError("Choose a unique short name")
+    g = dict(architecture, name=name)
+    if (
+        len(json.dumps(g)) > 128000
+        or len(g["nodes"]) > 128
+        or any(n["kind"] == "Custom" for n in g["nodes"])
+    ):
+        raise ValueError("Only small built-in graphs are supported")
+    costs = analyze(g)
+    if persist:
+        if graph_output is None:
+            raise PermissionError("Graph output directory was not enabled")
+        with (graph_output / (name + ".json")).open("x", encoding="utf-8") as file:
+            json.dump(g, file, indent=2, allow_nan=False)
+    graphs[name] = g
+    return dict(name=name, parameters=costs["params"], forward_ops=costs["ops"])
+
+
+@server.tool()
+def compare_graphs(left: str, right: str) -> dict[str, Any]:
+    """Compare layer changes and cost deltas at batch two and sequence length 32."""
+    return compare(resolve(left), resolve(right), 2, 32)
+
+
+@server.tool()
+async def start_training(
+    graph: str = "Atlas Mini",
+    dataset: str = "synthetic",
+    steps: int = 5,
+    lr: float = 0.001,
+    device: Literal["CPU", "CUDA"] = "CPU",
+) -> dict[str, Any]:
+    """Queue an ephemeral restricted training job. Requires operator flag --allow-jobs."""
+    if not allow_jobs:
+        raise PermissionError("Background jobs are disabled")
+    if len(jobs) >= 16:
+        raise ValueError("Job history full. Forget a completed job.")
+    if not 1 <= steps <= 40 or not 0 < lr <= 1 or dataset not in datasets:
+        raise ValueError("Check dataset, steps or rate")
+    resolve(graph)
+    key = uuid.uuid4().hex
+
+    async def work():
+        try:
+            return dict(
+                status="complete",
+                **await run_model(
+                    graph=graph,
+                    dataset=dataset,
+                    steps=steps,
+                    lr=lr,
+                    mode="Training",
+                    device=device,
+                    trace=True,
+                ),
+            )
+        except Exception as error:
+            return dict(status="failed", error=str(error))
+
+    jobs[key] = asyncio.create_task(work())
+    return dict(job=key, status="queued")
+
+
+@server.tool()
+async def training_status(
+    job: str, action: Literal["poll", "cancel", "forget"] = "poll"
+) -> dict[str, Any]:
+    """Poll a job, cancel it, or remove finished results."""
+    task = jobs[job]
+    if action == "cancel":
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    if not task.done():
+        return dict(status="running or queued")
+    if action == "forget":
+        jobs.pop(job)
+        return dict(status="forgotten")
+    return dict(status="cancelled") if task.cancelled() else task.result()
 
 
 def register(args):
@@ -205,5 +307,13 @@ if __name__ == "__main__":
         parser.add_argument(
             "--" + key, action="append", default=[], metavar="NAME=PATH"
         )
-    register(parser.parse_args())
+    parser.add_argument("--allow-jobs", action="store_true")
+    parser.add_argument("--graph-output", type=Path)
+    args = parser.parse_args()
+    allow_jobs = args.allow_jobs
+    if args.graph_output:
+        graph_output = args.graph_output.resolve(strict=True)
+        if not graph_output.is_dir():
+            parser.error("Choose an existing directory")
+    register(args)
     server.run(transport="stdio")

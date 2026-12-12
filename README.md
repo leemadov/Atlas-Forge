@@ -8,6 +8,46 @@ Extract the entire Windows x64 CPU ZIP to a local folder before running **Atlas 
 
 This is a developer preview for small local experiments. It has no production certification. Review [security and deployment](SECURITY.md) for restricted mode and storage. Set ATLAS_RESTRICTED=1 to prevent loading custom Python and require SafeTensors. The Windows archive has been exercised under Wine 10. Optional PyTorch operator profiling is disabled under Wine because the profiler can hang on exit. Normal Trace capture works independently. Native Windows and NVIDIA validation are separate checks.
 
+## Workbench in 0.3
+
+**Train.** Choose the AdamW learning rate, constant, cosine, linear or step decay, schedule horizon, seed and optional gradient norm clipping. In Settings set the number of steps to run. The horizon is measured in total optimizer steps. Linear and cosine rates reach zero at the horizon. Set Checkpoint to a new SafeTensors path for periodic and final atomic saves. Checkpoints include the model, AdamW moments, step, random states and a signature of the graph and data settings. For continued training, detach initial weights, restore the same graph and settings and select Resume. Steps now means additional steps. Clear both paths before starting an unrelated run. Checkpointing applies to traced training. Benchmarks start independently.
+
+**Data.** Inspect the selected dataset, filter lines of UTF-8 text to a new file, set the validation batch count or train a local byte-level BPE tokenizer or SentencePiece BPE model. Select the resulting tokenizer.json or .model explicitly. A tokenizer applies to text and prompts. Pre-tokenized JSON and SafeTensors retain their original IDs. Set the embedding and output dimensions to cover the vocabulary. Training uses the selected number of trailing validation batches. Each extra validation batch requires another batch × sequence positions. Accuracy and cross-entropy are computed on the held-out positions. Perplexity is exp(loss) for token models. It is a causal language metric only when the graph is causal and targets are next-token labels.
+
+**Play.** Attach trained weights, use a matching tokenizer and type a prompt. Temperature zero enables greedy decoding. Otherwise sampling uses temperature and top K. An optional second SafeTensors file lets you compare the same architecture at different checkpoints. Reported top probabilities come from the original output distribution. The context rolls at the configured sequence length. Benchmark steps determine generation length. Untrained presets produce arbitrary outputs.
+
+**Research.** Predict estimates batch and sequence limits under a memory budget using static FP32 costs, then times three pilot steps where feasible. Durations extrapolate the median. Energy is omitted unless usable power samples are available. These are estimates, not allocation guarantees. Optimize measures three learning rates. Research tries applicable grouped attention, local windows and shared repeats. Architecture changes require fresh weights. Compare graph computes deltas in parameters, work, memory and layer configurations. Benchmarks stores trials with accuracy, validation loss, perplexity and configuration differences. Traced runs include instrumentation overhead. Restore graph takes a recorded architecture back to Studio. Manifest saves a headless job. Reselect files, including the tokenizer, as needed, and retain the dataset and weight fingerprints. A manifest is a reproducibility aid, not a replacement for a checkpoint.
+
+**Export.** ONNX uses fixed input sizes, with a separate exporter process and structural validation. MoE ONNX is unsupported. GGUF targets the supported Llama graph with a compatible SentencePiece model and FP32 tensors. Verify tokenizer metadata and generation in your target runtime before deployment. Load compatible local Hugging Face Llama config.json from Models, then attach the complete, unsharded model.safetensors and select tokenizer.json or a SentencePiece model. No hosted model downloads or repository code execution are involved. Large foundation models, arbitrary architectures and sharded pretrained weights remain outside the preview.
+
+### Precision, calibration and Trace
+
+Use the projection format menu globally or change Weights in the selected layer's Inspector. Binary, ternary, INT2/4/8, FP4 E2M1 and FP8 E4M3 use quantize/dequantize operations and straight-through gradients. FP16 is a separate CUDA inference precision. Hardware instruction rates and native FP4 throughput are not inferred. State space implements a learned stable diagonal recurrence. Local attention operates in disjoint causal windows, without cross-window keys. The MoE router selects top-K experts per token.
+
+Export can pack projections as two-bit ternary codes and per-row scales. GPTQ and AWQ use small reference implementations for symmetric INT4 post-training calibration. They use up to four batches and up to 64 rows per invocation, with input widths capped at 1024. GPTQ uses damped inverse-Hessian error propagation. AWQ searches channel scales by reconstruction error. Only reached projections are packed. The output is an Atlas SafeTensors layout, not a third-party GPTQ or AWQ checkpoint. Reattach it with Dense selected to avoid applying another quantizer. Ordinary loading expands compressed codes into floating-point weights.
+
+An experimental Triton CUDA inference path is available in a compatible external PyTorch environment with Triton installed. Set ATLAS_PACKED_CUDA=1, choose Ternary and run inference. The worker packs eligible weights and checks each projection against a reference once before timing. Supports bias-free projections with width up to 8192. It uses a direct packed dot product. CPU interpreter testing does not establish GPU compatibility, speed or numerical behavior. No acceleration claim is made.
+
+Trace can display sampled neurons, output gradients, per-head entropy, expert assignment counts, output tensor sizes and CUDA allocator snapshots. Select the heatmap head under Workbench → Export before a run. Local attention reports its last window. Neuron samples are the first 128 flattened values. Non-finite checks on recorded samples and gradients can identify numerical failures. Allocated bytes are device-wide PyTorch snapshots, not per-layer allocations. With advanced profiling enabled, set a timeline path to save a Chrome/Perfetto trace of the first three steps. Compare recordings from Export. For roofline analysis supply real profiler values in JSON with device, precision, peak_flops, bandwidth_bytes_s and a kernels array containing name, operations, dram_bytes and seconds. Use one device and a precision-matched peak. The limiting roof is a theoretical bound, not a diagnosis of actual hardware stalls.
+
+### Headless jobs and collaboration
+
+From source run the following commands. In the portable distribution use runtime/python.exe and app/atlas_cli.py in place of python and atlas_cli.py.
+
+```sh
+python atlas_cli.py template job.json
+python atlas_cli.py inspect job.json
+python atlas_cli.py run job.json --output results.json
+python atlas_cli.py trace job.json --output recording.trace.json
+python atlas_cli.py compare job.json --other another.json
+python atlas_cli.py run job.json --workspace team-runs --name experiment-01
+```
+
+The Python entry point is atlas_cli.run(job, trace=False). Jobs accept worker.execute settings. Use trusted manifests only. The optional CLI workspace stores uniquely named reports and activity.jsonl. Govern access with filesystem permissions. This log is editable and no centralized roles, authentication or tamper-resistant auditing are provided. The version command creates a Git commit of one specified JSON file. The plugin command accepts --extension and calls the trusted local module's analyze_job(job). Extensions run with full user permissions and are blocked in restricted mode.
+
+For CPU DDP try `torchrun --standalone --nproc-per-node=2 distributed_train.py job.json`. Use CUDA with one process per GPU for NCCL. Add --fsdp for CUDA sharding. Set a global batch divisible by world size. This driver supports training with optional final output weights only. The ssh command accepts a remote manifest path and --host for a trusted SSH host with Atlas Forge installed in the remote working directory. The slurm command submits an existing job via sbatch. These are explicit remote operations and do not stage files. Run them only on authorized infrastructure. Dockerfile provides a restricted headless CLI entry point. Build with `docker build -t atlas-forge .`, mount input manifests read-only and use --network none for offline runs. GPU, cluster and container deployment require separate validation.
+
+
 ## Picking a dataset
 
 The top toolbar applies to Run and Benchmarks. Select **Synthetic**, **Sample text** or **Open dataset…**. Local files stay on this machine. A model project saves its ternary setting, while dataset selection lasts for the current session. Benchmark history records a SHA-256 fingerprint and weight mode, so renamed files still compare correctly and changed contents trigger a warning.
@@ -23,7 +63,7 @@ Each training or inference step consumes batch × sequence positions, cycling th
 
 Choose **Ternary** next to the dataset selector. Built-in linear projections, including attention and expert routing, use per-output-row mean absolute scales. Forward coefficients are rounded and clipped to −1, 0 or +1, then multiplied by those scales. Gradients use a straight-through estimator. Embeddings, normalization and custom modules retain their original computation. Checkpoints retain floating-point master weights. Use the same ternary setting when reloading. Exported Python preserves the setting.
 
-CPU and CUDA use standard PyTorch operations. Matrix multiplication still runs in FP32 or BF16. There is no packed ternary kernel, guaranteed memory saving or speedup. Timing includes weight quantization. FLOP estimates remain dense forward matrix equivalents and exclude quantization.
+CPU and CUDA use standard PyTorch operations. Matrix multiplication still runs in FP32 or BF16. The experimental opt-in Triton path is described above. No speedup is guaranteed. Timing includes weight quantization. FLOP estimates remain dense forward matrix equivalents and exclude quantization.
 
 The Windows package includes a CPU runtime. To use an existing CUDA installation with the EXE, set ATLAS_CUDA_PYTHON to the absolute path of a trusted python.exe **before launch**. This external worker environment needs a compatible PyTorch CUDA build, numpy, psutil, nvidia-ml-py and safetensors. For example, from PowerShell in the extracted folder run
 
@@ -50,7 +90,7 @@ The server runs over stdio without a network listener. The client starts a separ
 }
 ```
 
-By default only the four presets, synthetic data and sample text are available. Append pairs of arguments such as `"--dataset", "corpus=C:\\data\\training.txt"`, `"--graph", "experiment=C:\\models\\graph.json"` or `"--checkpoint", "trained=C:\\models\\trained.safetensors"` to args. Only register trusted inputs. Tools accept aliases, never arbitrary client file paths. No custom Python is permitted. MCP does not save weights or add runs to desktop history.
+By default only the four presets, synthetic data and sample text are available. Append pairs of arguments such as `"--dataset", "corpus=C:\\data\\training.txt"`, `"--graph", "experiment=C:\\models\\graph.json"` or `"--checkpoint", "trained=C:\\models\\trained.safetensors"` to args. Only register trusted inputs. Tools accept aliases, never arbitrary client file paths. No custom Python is permitted. MCP does not save weights or add runs to desktop history. Enable --allow-jobs for background training. Pass --graph-output with an existing directory to allow new graph files. Persistence is off by default.
 
 | Tool | Purpose |
 | --- | --- |
@@ -58,7 +98,11 @@ By default only the four presets, synthetic data and sample text are available. 
 | inspect_graph | Validate a graph and inspect shapes and costs |
 | export_pytorch | Return standalone Python source |
 | hardware | Sample local telemetry |
-| run_model | Run inference, training or generation with optional trace summaries |
+| run_model | Run inference, training or generation with optional trace summaries and diagnostics |
+| create_variant | Register a new validated graph in memory, optionally saving under an approved directory |
+| compare_graphs | Compare two graph aliases |
+| start_training | Launch an ephemeral training job with --allow-jobs |
+| training_status | Poll, cancel or forget a background job |
 
 Example arguments for run_model using built-in data
 
@@ -103,7 +147,7 @@ Run tests with the virtual environment's Python and `-m unittest -v`. The deskto
 ## Model compatibility
 
 - Import version 1 graph JSON, Atlas Python exports or an explicit top-level nn.Sequential assignment. The source reader parses literals without running code. Sequential supports Embedding, bias-free Linear with explicit bias=False, LayerNorm(width), GELU, ReLU and SiLU. Other Python programs are unsupported.
-- Import local standard Llama config.json for architecture only. RoPE uses theta 10000 and RMSNorm epsilon 1e-6. No remote code, tokenizer, pretrained weights or network calls. Checkpoints must match Atlas state dictionary names and dimensions. Prefer SafeTensors. PyTorch .pt and .pth state dicts use weights_only=True. Use trusted files because malformed data can exhaust resources.
+- Import local standard Llama config.json for supported Llama graphs. RoPE uses theta 10000 and RMSNorm epsilon 1e-6. A compatible local tokenizer and unsharded SafeTensors weights can be selected separately. Checkpoints must match Atlas state dictionary names and dimensions. Prefer SafeTensors. PyTorch .pt and .pth state dicts use weights_only=True. Use trusted files because malformed data can exhaust resources.
 - A Custom node accepts a trusted local Python file defining build(width) returning a shape-preserving nn.Module. Each run requests authorization. It has full user permissions. Cost estimates and standalone export are unavailable for custom code.
 - Prototype limits include 128 calls per traced step, 512 calls per benchmark step, 128 experts per MoE and 1.5 GB estimated FP32 training footprint for local runs. Estimates do not guarantee available memory. Large configurations can still be inspected and exported.
 
@@ -113,7 +157,7 @@ Run tests with the virtual environment's Python and `-m unittest -v`. The deskto
 - The display eases toward the cumulative rate of the current run. Last retains the completed or interrupted sample. Click the number for full digits. Hardware groups session totals and peak observed cumulative rates by device and requested precision. Warm-ups and validation are excluded. BF16 can include FP32 operations. Direct hardware FLOPS, theoretical comparison and bandwidth remain unavailable without an appropriate CounterProvider backend.
 - Static memory is a rough FP32 budget for parameters and modeled activations. Training adds gradients and two AdamW moments. Active parameters are per token. Shared copies are counted once. Complexity varies sequence length at fixed widths. CUDA memory in benchmarks is PyTorch allocated and peak allocated bytes. Trace shows tensor output bytes per call. The hardware view shows system-wide sensors.
 - The Synthetic preset uses deterministic synthetic inputs with a separate validation batch. Training repeats one batch for a small overfit check. Targets are token ID plus one modulo output width or the largest feature index. AdamW uses learning rate 0.001. Training warm-up restores initial weights and optimizer state. Generation greedily predicts token IDs with a fixed sliding context, no cache. TTFT is the first timed decode after warm-up. Tokens/s counts generated tokens for Generate and processed positions otherwise. Step durations use a monotonic clock with CUDA synchronization and exclude token window updates, validation and UI transport. Efficiency divides estimated throughput by sampled board power for matching devices with at least one second of timed work.
-- Trace hooks affect timing. GPU layer intervals use CUDA events, CPU layers use a monotonic clock. Histograms sample the first 4096 values. Heatmaps show the first batch and first head up to 64 × 64. Gradients are output L2 norms. Up to 2048 calls are retained. The optional profiler captures operator statistics for up to three steps. Benchmark mode disables tracing and profiling.
+- Trace hooks affect timing. GPU layer intervals use CUDA events, CPU layers use a monotonic clock. Histograms sample the first 4096 values. Heatmaps show the first batch and selected head up to 64 × 64. Gradients are output L2 norms. Up to 2048 calls are retained. The optional profiler captures operator statistics for up to three steps. Benchmark mode disables tracing and profiling.
 
 Inter and Lucide are distributed with their licenses under assets.
 

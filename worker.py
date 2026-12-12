@@ -1,9 +1,9 @@
 """One isolated process per run. Protocol is newline-delimited JSON."""
 
-import sys, json, statistics, runpy, hashlib
+import sys, json, statistics, runpy, hashlib, os
 from time import perf_counter as clock
 from pathlib import Path
-from graph import analyze, order
+from graph import analyze, order, weight_mode
 from storage import check_inputs
 from telemetry import Sensors, cpu_name, on_wine
 
@@ -12,8 +12,9 @@ if on_wine():
     import os
 
     os.environ.setdefault("KMP_AFFINITY", "disabled")
-from model import torch, Attention, AtlasModel, F
+from model import torch, Attention, AtlasModel, F, MoE
 from forge_data import Batches
+import training, math
 
 
 def send(**msg):
@@ -32,7 +33,7 @@ class Recorder:
         for i, blocks in model.blocks.items():
             for block in blocks:
                 for m in block.modules():
-                    if isinstance(m, Attention):
+                    if isinstance(m, (Attention, MoE)):
                         m.capture = True
                 self.handles.extend(
                     [
@@ -59,6 +60,12 @@ class Recorder:
             for mod in m.modules():
                 if isinstance(mod, Attention):
                     entry["heat"] = mod.weights
+                    entry["head"] = mod.head
+                    entry["entropy"] = mod.entropy
+                if isinstance(mod, MoE):
+                    entry["routes"] = mod.routes
+            if self.cuda:
+                entry["allocated"] = torch.cuda.memory_allocated()
             if y.requires_grad:
 
                 def gradient(grad):
@@ -75,6 +82,9 @@ class Recorder:
         result = []
         for start, end, a, event in self.events:
             values = a.cpu().numpy()
+            if not np.isfinite(values).all():
+                raise ValueError(f"Non-finite activation at node {event['id']}")
+            event["neurons"] = values[:128].tolist()
             hist, edges = np.histogram(values, bins=32)
             event.update(
                 ms=start.elapsed_time(end) if self.cuda else (end - start) * 1000,
@@ -83,9 +93,11 @@ class Recorder:
                 mean=float(values.mean()),
                 std=float(values.std()),
             )
-            for k in ("heat", "grad"):
+            for k in ("heat", "grad", "entropy", "routes"):
                 if k in event:
                     event[k] = event[k].tolist()
+            if not math.isfinite(event.get("grad", 0)):
+                raise ValueError(f"Non-finite gradient at node {event['id']}")
             result.append(event)
         self.events.clear()
         return result
@@ -105,9 +117,59 @@ def execute(
     weights="",
     output="",
     dataset="synthetic",
+    lr=0.001,
+    schedule="Constant",
+    horizon=100,
+    clip=0.0,
+    seed=42,
+    resume="",
+    checkpoint="",
+    interval=10,
+    prompt="",
+    temperature=0.0,
+    top_k=10,
+    tokenizer="",
+    capture_head=0,
+    profile_path="",
+    validation_batches=1,
+    expected_dataset="",
+    expected_weights="",
     emit=send,
 ):
     check_inputs(g, weights)
+    if not (
+        1 <= steps <= 100000
+        and 0 <= warm <= 1000
+        and 1 <= batch <= 512
+        and 1 <= seq <= 4096
+        and 0 < lr <= 1
+        and 0 <= clip <= 1000
+        and 1 <= interval
+        and 1 <= horizon
+        and 0 <= temperature <= 10
+        and 1 <= top_k <= 1000
+        and 1 <= validation_batches <= 100
+    ):
+        raise ValueError("Invalid run settings")
+    if resume and weights:
+        raise ValueError("Detach initial weights before resuming")
+    if (checkpoint or resume) and mode != "Training":
+        raise ValueError("Checkpoints require Training")
+    if checkpoint and (
+        Path(checkpoint).resolve()
+        in [Path(x).resolve() for x in (dataset, weights, output, tokenizer) if x]
+    ):
+        raise ValueError("Choose a separate checkpoint file")
+    if profile_path and any(
+        p and Path(p).resolve() == Path(profile_path).resolve()
+        for p in (weights, dataset, tokenizer, output, checkpoint, resume)
+    ):
+        raise ValueError("Choose a separate profiler path")
+    if precision == "FP16" and device != "CUDA":
+        raise ValueError("FP16 requires CUDA")
+    if mode == "Training" and precision == "FP16":
+        raise ValueError("Use FP32 or BF16 for training")
+
     if profile and on_wine():
         raise ValueError("PyTorch operator profiling requires native Windows or Linux")
     g = {**g, "nodes": order(g)}
@@ -132,9 +194,11 @@ def execute(
     if precision == "BF16" and cuda and not torch.cuda.is_bf16_supported():
         raise ValueError("BF16 unavailable")
     torch.set_num_threads(2)
-    torch.manual_seed(42)
+    torch.manual_seed(seed)
     dev = device.lower()
-    dtype = {"FP32": torch.float32, "BF16": torch.bfloat16}[precision]
+    dtype = {"FP32": torch.float32, "BF16": torch.bfloat16, "FP16": torch.float16}[
+        precision
+    ]
     train = mode == "Training"
     gen = mode == "Generate"
     root = g["nodes"][0]
@@ -145,7 +209,7 @@ def execute(
     if any(n["config"].get("experts", 1) > 128 for n in g["nodes"]):
         raise ValueError("Prototype supports up to 128 experts per MoE")
     model = AtlasModel(g, custom)
-    fingerprint = "seed 42"
+    fingerprint = f"seed {seed}"
     if weights:
         with open(weights, "rb") as file:
             fingerprint = hashlib.file_digest(file, "sha256").hexdigest()
@@ -155,12 +219,79 @@ def execute(
             state = load_file(weights)
         else:
             state = torch.load(weights, map_location="cpu", weights_only=True)
-        model.load_state_dict(state, strict=True)
+        from formats import load_state
+
+        model.load_state_dict(load_state(state, g), strict=True)
     model.to(device=dev, dtype=dtype).train(train)
-    opt = torch.optim.AdamW(model.parameters(), lr=0.001) if train else None
-    data = Batches(dataset, batch, seq, vocab, out, dev, dtype)
+    packed = 0
+    if (
+        cuda
+        and not train
+        and os.getenv("ATLAS_PACKED_CUDA") == "1"
+        and any(getattr(m, "ternary", False) for m in model.modules())
+    ):
+        if output:
+            raise ValueError("Packed inference cannot overwrite master weights")
+        from packed_cuda import enable
+
+        packed = enable(model)
+    for m in model.modules():
+        if isinstance(m, Attention):
+            m.capture_head = capture_head
+
+    opt = torch.optim.AdamW(model.parameters(), lr=lr) if train else None
+    data = Batches(
+        dataset, batch, seq, vocab, out, dev, dtype, validation_batches, tokenizer
+    )
+    if expected_dataset and data.key != expected_dataset:
+        raise ValueError("Dataset fingerprint differs from manifest")
+    if expected_weights and fingerprint != expected_weights:
+        raise ValueError("Weights differ from manifest")
     x, y = data.get(0)
-    vx, vy = data.get(-1)
+    if prompt and gen:
+        from formats import encode
+
+        ids = encode(prompt, tokenizer)[-seq:]
+        if not ids or max(ids) >= vocab:
+            raise ValueError("Prompt exceeds vocabulary or is empty")
+        x = torch.tensor(ids, device=dev).unsqueeze(0).repeat(batch, 1)
+    signature = dict(
+        graph=training.architecture(g),
+        dataset=data.key,
+        precision=precision,
+        device=device,
+        lr=lr,
+        clip=clip,
+        schedule=schedule,
+        horizon=horizon,
+        batch=batch,
+        seq=seq,
+        seed=seed,
+        validation_batches=validation_batches,
+    )
+    offset = 0
+    probabilities = []
+
+    def evaluate():
+        model.eval()
+        with torch.no_grad():
+            total = correct = 0
+            for j in range(validation_batches):
+                tx, ty = data.get(-1 - j)
+                logits = model(tx)
+                total += loss(logits, ty).item()
+                correct += (logits.argmax(-1) == ty).float().mean().item()
+                if recorder:
+                    recorder.events.clear()
+        model.train(train)
+        avg = total / validation_batches
+        if not math.isfinite(avg):
+            raise ValueError("Non-finite validation loss")
+        return dict(
+            loss=avg,
+            accuracy=correct / validation_batches,
+            perplexity=math.exp(avg) if vocab and avg < 700 else None,
+        )
 
     def sync():
         if cuda:
@@ -177,8 +308,27 @@ def execute(
             l = loss(z, y) if update else None
             if update:
                 l.backward()
+                if clip:
+                    torch.nn.utils.clip_grad_norm_(
+                        model.parameters(), clip, error_if_nonfinite=True
+                    )
                 opt.step()
-            return z[:, -1].argmax(-1, keepdim=True) if gen else None, l
+            if gen:
+                values, indices = z[:, -1].float().topk(min(top_k, out), dim=-1)
+                if temperature:
+                    which = torch.multinomial((values / temperature).softmax(-1), 1)
+                    token = indices.gather(1, which)
+                else:
+                    token = indices[:, :1]
+                if prompt:
+                    probabilities.append(
+                        [
+                            indices[0, :5].tolist(),
+                            z[0, -1].float().softmax(-1)[indices[0, :5]].tolist(),
+                        ]
+                    )
+                return token, l
+            return None, l
 
     # Exercise the actual training path, then restore the starting state.
     if train and warm:
@@ -191,6 +341,11 @@ def execute(
         opt.state.clear()
         del initial
     sync()
+    probabilities.clear()
+    if resume:
+        offset = training.restore(resume, model, opt, signature, cuda)
+        with open(resume, "rb") as fp:
+            fingerprint = hashlib.file_digest(fp, "sha256").hexdigest()
     if cuda:
         torch.cuda.reset_peak_memory_stats()
     sensors = Sensors() if cuda else None
@@ -218,7 +373,7 @@ def execute(
     validation = []
     watts = []
     duration = 0
-    operations = None if a["unknown"] else a["ops"]
+    operations = None if a["unknown"] or (gen and prompt) else a["ops"]
     if profile:
         activities = [torch.profiler.ProfilerActivity.CPU]
         if cuda:
@@ -227,9 +382,16 @@ def execute(
             activities=activities, profile_memory=True, with_flops=True
         )
         profiler.start()
+    rates = []
+    metrics = {}
+    if profile_path and profile:
+        emit(status="Recording profiler timeline")
     for i in range(steps):
-        if i and not gen and data.count > 1:
-            x, y = data.get(i)
+        if train:
+            rates.append(training.rate(lr, schedule, offset + i, horizon))
+            opt.param_groups[0]["lr"] = rates[-1]
+        if (offset + i) and not gen and data.count > 1:
+            x, y = data.get(offset + i)
         if cuda and (w := power()) is not None:
             watts.append(w)
         sync()
@@ -241,6 +403,8 @@ def execute(
         duration += elapsed
         if profile and i == min(steps, 3) - 1:
             profiler.stop()
+            if profile_path:
+                profiler.export_chrome_trace(profile_path)
             emit(
                 profile=profiler.key_averages().table(
                     sort_by="self_cpu_time_total", row_limit=15
@@ -248,12 +412,15 @@ def execute(
             )
         if train:
             losses.append(l.item())
+            if not math.isfinite(losses[-1]):
+                raise ValueError(f"Non-finite loss at step {i + 1}")
             if i == 0 or (i + 1) % 10 == 0 or i == steps - 1:
                 with torch.no_grad():
                     model.eval()
                     if recorder:
                         events = recorder.collect()
-                    validation.append([i + 1, loss(model(vx), vy).item()])
+                    metrics = evaluate()
+                    validation.append([i + 1, metrics["loss"]])
                     if recorder:
                         recorder.events.clear()
                     model.train()
@@ -261,9 +428,11 @@ def execute(
                 events = recorder.collect()
         elif recorder:
             events = recorder.collect()
+        if checkpoint and ((i + 1) % interval == 0 or i + 1 == steps):
+            training.checkpoint(checkpoint, model, opt, signature, offset + i + 1, cuda)
         if gen:
             tokens.append(token[0].item())
-            x = torch.cat([x[:, 1:], token], dim=1)
+            x = torch.cat([x, token], dim=1)[:, -seq:]
         if recorder or i % 10 == 0 or i == steps - 1:
             emit(
                 step=i + 1,
@@ -274,8 +443,10 @@ def execute(
                 token=tokens[-1] if gen else None,
                 speed=batch * (i + 1) * (1 if gen else seq) / duration,
             )
+    if not train and not gen:
+        metrics = evaluate()
     if output:
-        import os, tempfile
+        import tempfile
         from safetensors.torch import save_file
 
         with tempfile.NamedTemporaryFile(dir=Path(output).parent, delete=False) as tmp:
@@ -287,9 +458,7 @@ def execute(
                     for k, v in model.state_dict().items()
                 },
                 tmp.name,
-                metadata={
-                    "weight_mode": "ternary-master" if g.get("ternary") else "dense"
-                },
+                metadata={"weight_mode": weight_mode(g) + "-master"},
             )
             os.replace(tmp.name, output)
         finally:
@@ -298,8 +467,23 @@ def execute(
     rate = operations * steps / duration if operations is not None else None
     result = dict(
         name=g["name"],
+        graph_hash=signature["graph"],
+        seed=seed,
+        lr=lr,
+        schedule=schedule,
+        horizon=horizon,
+        clip=clip,
+        start_step=offset,
+        rates=rates,
+        evaluation=metrics,
+        probabilities=probabilities,
+        validation_batches=validation_batches,
+        temperature=temperature,
+        top_k=top_k,
+        trace_enabled=not benchmark,
         mode=mode,
         hardware=hardware,
+        packed_projections=packed,
         device=device,
         precision=precision,
         torch=str(torch.__version__),
@@ -308,7 +492,8 @@ def execute(
         steps=steps,
         warm=warm,
         dataset=data.key,
-        weight_mode="Ternary" if g.get("ternary") else "Dense",
+        weight_mode=weight_mode(g)
+        + (" · mixed" if any("quant" in n for n in g["nodes"]) else ""),
         weights=fingerprint,
         seconds=duration,
         ms=1000 * statistics.median(times),
@@ -332,7 +517,13 @@ def execute(
 
 if __name__ == "__main__":
     try:
-        execute(**json.loads(sys.stdin.readline()))
+        job = json.loads(sys.stdin.readline())
+        if "operation" in job:
+            from experiments import run_task
+
+            send(report=run_task(job.pop("operation"), job, job.pop("options"), send))
+        else:
+            execute(**job)
     except Exception as e:
         send(error=f"{type(e).__name__} · {e}")
         sys.exit(1)

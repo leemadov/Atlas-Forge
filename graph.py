@@ -14,6 +14,8 @@ defaults = {
     "SiLU": {},
     "Residual": {},
     "Custom": dict(path=""),
+    "State space": {},
+    "Local attention": dict(heads=4, window=16),
 }
 
 
@@ -111,14 +113,34 @@ def order(g):
     return result
 
 
+QUANT = ["Dense", "Ternary", "Binary", "INT2", "INT4", "INT8", "FP4", "FP8"]
+
+
+def weight_mode(g):
+    return "Ternary" if g.get("ternary") else g.get("quant", "Dense")
+
+
 def analyze(g, b=2, s=32):
+    if g.get("quant", "Dense") not in QUANT or any(
+        n.get("quant", "Dense") not in QUANT for n in g["nodes"]
+    ):
+        raise ValueError("Invalid weight format")
     if type(g.get("ternary", False)) != bool:
         raise ValueError("Invalid ternary setting")
-    if g.get("ternary") and not any(
-        n["kind"] in {"Linear", "Transformer", "Attention", "Feed forward", "MoE"}
+    if weight_mode(g) != "Dense" and not any(
+        n["kind"]
+        in {
+            "Linear",
+            "Transformer",
+            "Attention",
+            "Feed forward",
+            "MoE",
+            "State space",
+            "Local attention",
+        }
         for n in g["nodes"]
     ):
-        raise ValueError("Ternary mode needs a built-in projection")
+        raise ValueError("Quantization needs a built-in projection")
     rows = {}
     total = active = ops = acts = 0
     used = set()
@@ -164,6 +186,17 @@ def analyze(g, b=2, s=32):
         if k == "Linear":
             p = d * w
             f = 2 * p
+        if k == "State space":
+            p = d * d + d
+            f = 2 * d * d
+        if k == "Local attention":
+            h = c["heads"]
+            check(d % h == 0, "Width must divide evenly across heads")
+            chunks, tail = divmod(s, c["window"])
+            area = chunks * c["window"] ** 2 + tail**2
+            att = b * h * area
+            p = 4 * d * d
+            f = 2 * p + 4 * d * area / s
         if k == "Residual":
             check(rows[src[1]]["width"] == d, "Width mismatch")
         if k in ("LayerNorm", "RMSNorm"):
@@ -213,7 +246,9 @@ def analyze(g, b=2, s=32):
         unknown=unknown,
         infer=4 * (total + acts),
         train=16 * total + 4 * acts,
-        complexity="O(S²)" if any(x["attention"] for x in rows.values()) else "O(S)",
+        complexity="O(S²)"
+        if any(n["kind"] in ("Attention", "Transformer") for n in g["nodes"])
+        else "O(S)",
     )
 
 

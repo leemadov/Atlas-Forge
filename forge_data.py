@@ -14,7 +14,18 @@ SAMPLE = (
 
 
 class Batches:
-    def __init__(self, dataset, batch, seq, vocab, out, device, dtype):
+    def __init__(
+        self,
+        dataset,
+        batch,
+        seq,
+        vocab,
+        out,
+        device,
+        dtype,
+        validation_batches=1,
+        tokenizer="",
+    ):
         self.b, self.s, self.vocab, self.device, self.dtype = (
             batch,
             seq,
@@ -34,7 +45,9 @@ class Batches:
                 x = torch.randn(batch, seq, 64, generator=rng)
                 return x, x.argmax(-1) % out
 
-            self.fixed = [self.transfer(*sample()), self.transfer(*sample())]
+            self.fixed = [
+                self.transfer(*sample()) for _ in range(validation_batches + 1)
+            ]
             self.key = f"synthetic-v1/7/{vocab or 'features'}/{out}"
             self.count = 1
             return
@@ -71,7 +84,7 @@ class Batches:
                 or not torch.isfinite(self.x).all()
             ):
                 raise ValueError("Feature inputs must be finite floats [N,64]")
-            self.count = len(self.y) // size - 1
+            self.count = len(self.y) // size - validation_batches
         else:
             if not vocab:
                 raise ValueError("Text or token datasets need an Embedding input")
@@ -93,12 +106,21 @@ class Batches:
                         "Expected a flat JSON array of valid integer token IDs"
                     )
                 tokens = torch.tensor(ids, dtype=torch.long)
+            if tokenizer and ext == ".txt":
+                from formats import encode
+
+                tokens = torch.tensor(
+                    encode(raw.decode("utf8"), tokenizer), dtype=torch.long
+                )
+                self.key += (
+                    "/" + hashlib.sha256(Path(tokenizer).read_bytes()).hexdigest()
+                )
             self.x, self.y = tokens[:-1], tokens[1:]
             # Leave one position unused so no training target occurs in the held-out input.
-            self.count = (len(tokens) - size - 2) // size
+            self.count = (len(tokens) - size * validation_batches - 2) // size
         if self.count < 1:
             raise ValueError(
-                f"Dataset too short. Need at least {2 * size + (0 if ext == '.safetensors' else 2)} positions or a smaller batch / sequence."
+                f"Dataset too short. Need at least {(validation_batches + 1) * size + (0 if ext == '.safetensors' else 2)} positions or a smaller batch / sequence."
             )
         if vocab and (self.x.min() < 0 or self.x.max() >= vocab):
             raise ValueError("Input token outside embedding vocabulary")
@@ -112,8 +134,8 @@ class Batches:
 
     def get(self, i):
         if hasattr(self, "fixed"):
-            return self.fixed[int(i < 0)]
-        j = len(self.y) - self.n if i < 0 else i % self.count * self.n
+            return self.fixed[-i if i < 0 else 0]
+        j = len(self.y) + i * self.n if i < 0 else i % self.count * self.n
         x = self.x[j : j + self.n].reshape(
             self.b, self.s, *(() if self.vocab else (64,))
         )

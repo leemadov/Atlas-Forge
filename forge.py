@@ -3,6 +3,8 @@ from copy import deepcopy
 from telemetry import on_wine
 from storage import atomic_save, check_inputs
 from lab import *
+from workbench import Workbench
+from graph import QUANT, weight_mode
 from graph import preset, node, hf, analyze, export, import_python
 
 HOME = Path(os.environ.get("ATLAS_HOME", Path.home() / ".atlas-forge"))
@@ -34,7 +36,15 @@ class Forge(QMainWindow):
         self.nav = []
         for i, (name, glyph) in enumerate(
             zip(
-                ["Studio", "Trace", "Benchmarks", "Hardware", "Models", "Settings"],
+                [
+                    "Studio",
+                    "Trace",
+                    "Benchmarks",
+                    "Hardware",
+                    "Models",
+                    "Settings",
+                    "Workbench",
+                ],
                 [
                     "workflow",
                     "activity",
@@ -42,6 +52,7 @@ class Forge(QMainWindow):
                     "cpu",
                     "boxes",
                     "settings-2",
+                    "sliders-horizontal",
                 ],
             )
         ):
@@ -71,9 +82,9 @@ class Forge(QMainWindow):
         self.dataset_path = "synthetic"
         self.last_dataset = None
         self.dataset.currentIndexChanged.connect(self.choose_data)
-        self.weight_mode = combo(["Dense", "Ternary"])
+        self.weight_mode = combo(QUANT)
         self.weight_mode.setToolTip(
-            "Ternary uses scaled −1, 0, +1 projections with floating-point compute"
+            "Projection format · quantization-aware training with floating-point master weights"
         )
         self.weight_mode.currentIndexChanged.connect(self.set_weights_mode)
         self.cuda_python = os.getenv("ATLAS_CUDA_PYTHON", "")
@@ -84,7 +95,7 @@ class Forge(QMainWindow):
             if os.getenv("ATLAS_CPU_BUILD") == "1" and not self.cuda_python
             else ["CPU", "CUDA"]
         )
-        self.precision = combo(["FP32", "BF16"])
+        self.precision = combo(["FP32", "BF16", "FP16"])
         self.device.setCurrentText(self.settings.value("device", "CPU"))
         self.precision.setCurrentText(self.settings.value("precision", "FP32"))
         self.runbutton = button(
@@ -121,6 +132,7 @@ class Forge(QMainWindow):
             self.profile.setEnabled(False)
             self.profile.setText("PyTorch operator profiling unavailable under Wine")
         self.trace = Trace()
+        self.work = Workbench(self)
         self.hardware = Hardware()
         self.lab = Lab(HOME / "lab.db", lambda: self.dispatch(True))
         for w in [
@@ -130,6 +142,7 @@ class Forge(QMainWindow):
             self.hardware,
             self.models(),
             self.preferences(),
+            self.work,
         ]:
             self.stack.addWidget(w)
         self.setCentralWidget(
@@ -200,6 +213,7 @@ class Forge(QMainWindow):
     def set_weights_mode(self, index):
         self.remember()
         self.g["ternary"] = index == 1
+        self.g["quant"] = QUANT[index]
         self.refresh()
 
     def goto(self, i):
@@ -399,7 +413,7 @@ class Forge(QMainWindow):
                 row(button("Toggle theme", self.toggle_theme, "sun", "outline"), None),
                 None,
                 self.brand_logo,
-                label("Atlas Forge    /    Atlas AI     ·     Preview  0.2", "muted"),
+                label("Atlas Forge    /    Atlas AI     ·     Preview  0.3", "muted"),
                 pad=30,
                 gap=16,
                 role="surface",
@@ -500,6 +514,28 @@ class Forge(QMainWindow):
                     role="box",
                 )
             )
+            if k in (
+                "Attention",
+                "Transformer",
+                "Linear",
+                "State space",
+                "Local attention",
+                "Feed forward",
+                "MoE",
+            ):
+                formats = combo(["Inherit"] + QUANT)
+                formats.setCurrentText(n.get("quant", "Inherit"))
+
+                def override(value):
+                    self.remember()
+                    if value == "Inherit":
+                        n.pop("quant", None)
+                    else:
+                        n["quant"] = value
+                    QTimer.singleShot(0, self.refresh)
+
+                formats.currentTextChanged.connect(override)
+                widgets.append(field("Weights", formats))
             for key, val in {
                 **n["config"],
                 "repeat": n["repeat"],
@@ -581,7 +617,7 @@ class Forge(QMainWindow):
 
     def refresh(self, *_):
         self.weight_mode.blockSignals(True)
-        self.weight_mode.setCurrentIndex(int(self.g.get("ternary") is True))
+        self.weight_mode.setCurrentText(weight_mode(self.g))
         self.weight_mode.blockSignals(False)
         self.name.setText(self.g["name"])
         try:
@@ -806,7 +842,7 @@ class Forge(QMainWindow):
             self.mode.setCurrentText("Training")
             self.dispatch(False, f)
 
-    def dispatch(self, benchmark=False, output=""):
+    def dispatch(self, benchmark=False, output="", operation="", options=None):
         if self.proc:
             self.proc.kill()
             self.status.setText("Stopped")
@@ -850,7 +886,19 @@ class Forge(QMainWindow):
             weights=self.weights,
             output=output,
         )
+        self.job.update(self.work.settings())
+        if operation:
+            self.job.update(operation=operation, options=options or {})
+            self.work.report(operation, "Running…")
         if not benchmark:
+            if self.job["mode"] == "Training":
+                self.job.update(
+                    checkpoint=self.work.paths["checkpoint"].text(),
+                    resume=self.work.paths["resume"].text(),
+                    interval=self.work.interval.value(),
+                )
+            if self.job["profile"]:
+                self.job.update(profile_path=self.work.paths["profile_path"].text())
             self.goto(1)
             self.trace.reset(self.job["g"], self.a["rows"])
         self.trace.openbutton.setEnabled(False)
@@ -932,7 +980,11 @@ class Forge(QMainWindow):
                         self.job["device"]
                         + " · "
                         + self.job["precision"]
-                        + (" · Ternary" if self.job["g"].get("ternary") else "")
+                        + (
+                            (" · " + weight_mode(self.job["g"]))
+                            if weight_mode(self.job["g"]) != "Dense"
+                            else ""
+                        )
                     )
                     values = self.session.setdefault(key, [0, 0])
                     values[0] += m["ops"] * (count - self.accounted)
@@ -948,10 +1000,18 @@ class Forge(QMainWindow):
                     del self.hist[:-120]
                 else:
                     self.rate = None
+            if "trial" in m:
+                self.lab.add(m["trial"], m["architecture"])
+            if "progress" in m:
+                self.status.setText(m["progress"])
+            if "report" in m:
+                self.done = True
+                self.work.report(self.job["operation"], m["report"])
+                self.status.setText("Complete")
             if "result" in m:
                 self.done = True
-                if self.job["benchmark"]:
-                    self.lab.add(m["result"], self.job["g"])
+                self.lab.add(m["result"], self.job["g"])
+                self.work.report("Latest run", m["result"])
                 if self.job["mode"] == "Training":
                     self.stats["TOKENS / S"].setToolTip(
                         f"{m['result']['samples']:,.1f} training samples/s"

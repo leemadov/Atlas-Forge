@@ -117,6 +117,10 @@ class Lab(QWidget):
             "Mode",
             "Dataset",
             "Weights",
+            "Capture",
+            "Accuracy",
+            "Perplexity",
+            "LR",
             "Median ms",
             "Tokens/s",
             "Samples/s",
@@ -145,6 +149,8 @@ class Lab(QWidget):
                 row(
                     label("Benchmark laboratory", "title"),
                     None,
+                    button("Manifest", self.manifest, "code-xml", "outline"),
+                    button("Restore graph", self.restore_graph, "workflow", "outline"),
                     button("Export results", self.export, "download", "outline"),
                 ),
                 row(
@@ -165,6 +171,58 @@ class Lab(QWidget):
             )
         )
         self.refresh()
+
+    def manifest(self):
+        i = self.table.currentRow()
+        if not 0 <= i < len(self.results):
+            return
+        r = self.results[i]
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save run manifest", "job.json", "JSON (*.json)"
+        )
+        if not path:
+            return
+        job = {
+            k: r[k]
+            for k in (
+                "batch",
+                "seq",
+                "mode",
+                "precision",
+                "device",
+                "steps",
+                "warm",
+                "lr",
+                "clip",
+                "seed",
+                "schedule",
+                "horizon",
+                "validation_batches",
+                "top_k",
+                "temperature",
+            )
+            if k in r
+        }
+        job["g"] = r["graph"]
+        job["dataset"] = (
+            r["dataset"].split("-v1")[0]
+            if r["dataset"].startswith(("synthetic-v1", "sample-v1"))
+            else "RESELECT_DATASET"
+        )
+        if not r["weights"].startswith("seed "):
+            job["weights"] = "RESELECT_WEIGHTS"
+        job["expected_dataset"] = r["dataset"]
+        job["expected_weights"] = r["weights"]
+        from storage import atomic_save
+
+        atomic_save(path, json.dumps(job, indent=2))
+
+    def restore_graph(self):
+        from copy import deepcopy
+
+        i = self.table.currentRow()
+        if 0 <= i < len(self.results):
+            self.window().replace(deepcopy(self.results[i]["graph"]))
 
     def add(self, r, g):
         with self.db:
@@ -194,6 +252,10 @@ class Lab(QWidget):
                     else ""
                 ),
                 r["weight_mode"],
+                "Trace" if r.get("trace_enabled") else "Bench",
+                r.get("evaluation", {}).get("accuracy"),
+                r.get("evaluation", {}).get("perplexity"),
+                r.get("lr") if r["mode"] == "Training" else None,
                 r["ms"],
                 r["tps"],
                 r["samples"],
@@ -241,8 +303,8 @@ class Lab(QWidget):
         r = runs[0]
         diff = [
             k
-            for k in "hardware device precision batch seq dataset warm steps mode torch weights weight_mode".split()
-            if any(a[k] != r[k] for a in runs)
+            for k in "hardware device precision batch seq dataset warm steps mode torch weights weight_mode trace_enabled packed_projections validation_batches lr schedule seed clip horizon start_step".split()
+            if any(a.get(k) != r.get(k) for a in runs)
         ]
         self.details.setText(
             (
@@ -290,7 +352,9 @@ class Lab(QWidget):
             return
         if f.lower().endswith(".csv") and self.results:
             with open(f, "w", encoding="utf8", newline="") as fp:
-                w = csv.DictWriter(fp, self.results[0].keys())
+                w = csv.DictWriter(
+                    fp, list(dict.fromkeys(k for r in self.results for k in r))
+                )
                 w.writeheader()
                 w.writerows(self.results)
         else:

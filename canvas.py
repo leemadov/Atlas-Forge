@@ -74,6 +74,10 @@ colors = dict(
 )
 
 
+icons.update({"Local attention": "network", "State space": "workflow"})
+colors.update({"Local attention": "#75bbef", "State space": "#82d6ad"})
+
+
 @lru_cache(None)
 def icon(name, color):
     svg = QSvgRenderer(
@@ -114,6 +118,7 @@ class Library(QListWidget):
             ),
             ("NORMALIZATION", ["LayerNorm", "RMSNorm"]),
             ("ACTIVATION", ["GELU", "ReLU", "SiLU"]),
+            ("RESEARCH", ["State space", "Local attention"]),
             ("STRUCTURE", ["Residual", "Custom"]),
         ]:
             header = QListWidgetItem(group, self)
