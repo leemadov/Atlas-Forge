@@ -154,8 +154,12 @@ class MoE(nn.Module):
         self.experts = nn.ModuleList(FeedForward(width, hidden) for _ in range(experts))
 
     def forward(self, x):
-        values, ids = self.router(x).topk(self.top)
-        weights = values.softmax(-1)
+        logits = self.router(x)
+        values, ids = logits.topk(self.top)
+        # A softmax over a single selected logit would freeze the router.
+        weights = (
+            logits.softmax(-1).gather(-1, ids) if self.top == 1 else values.softmax(-1)
+        )
         if getattr(self, "capture", False):
             self.routes = torch.bincount(
                 ids.detach().flatten(), minlength=len(self.experts)
@@ -169,6 +173,13 @@ class MoE(nn.Module):
                 accumulate=True,
             )
         return y
+
+
+class Position(nn.Embedding):
+    """Learned absolute positions for a batch of token features."""
+
+    def forward(self, x):
+        return x + super().forward(torch.arange(x.size(1), device=x.device))
 
 
 class StateSpace(nn.Module):
@@ -212,6 +223,8 @@ def layer(kind, width_in, config, custom):
         return StateSpace(d)
     if kind == "Local attention":
         return LocalAttention(d, **c)
+    if kind == "Position":
+        return Position(c["context"], d)
     if kind == "Embedding":
         return nn.Embedding(c["vocab"], c["width"])
     if kind == "Linear":

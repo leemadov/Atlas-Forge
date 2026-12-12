@@ -53,7 +53,12 @@ def train(job, shard=False):
             model = torch.nn.parallel.DistributedDataParallel(
                 model, device_ids=[rank] if cuda else None
             )
-        opt = torch.optim.AdamW(model.parameters(), lr=job.get("lr", 0.001))
+        from training import optimizers
+
+        name = job.get("optimizer", "AdamW")
+        if shard and name == "Muon":
+            raise ValueError("Muon requires unsharded matrices. Select DDP.")
+        opts = optimizers(model if shard else model.module, name, job.get("lr", 0.001))
         data = Batches(
             job.get("dataset", "synthetic"),
             batch,
@@ -67,13 +72,15 @@ def train(job, shard=False):
         )
         for step in range(job.get("steps", 10)):
             x, y = [t.chunk(world)[dist.get_rank()].to(device) for t in data.get(step)]
-            opt.param_groups[0]["lr"] = rate(
+            lr = rate(
                 job.get("lr", 0.001),
                 job.get("schedule", "Constant"),
                 step,
                 job.get("horizon", 100),
             )
-            opt.zero_grad(set_to_none=True)
+            for opt in opts:
+                opt.param_groups[0]["lr"] = lr
+            model.zero_grad(set_to_none=True)
             loss = torch.nn.functional.cross_entropy(
                 model(x).float().flatten(0, 1), y.flatten()
             )
@@ -83,7 +90,8 @@ def train(job, shard=False):
                     model.clip_grad_norm_(job["clip"])
                 else:
                     torch.nn.utils.clip_grad_norm_(model.parameters(), job["clip"])
-            opt.step()
+            for opt in opts:
+                opt.step()
             dist.all_reduce(loss.detach())
             if dist.get_rank() == 0:
                 print(

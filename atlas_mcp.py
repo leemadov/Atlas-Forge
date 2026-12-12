@@ -16,7 +16,7 @@ server = FastMCP(
     "Atlas Forge",
     instructions="Local model tools. Call catalog to discover allowed inputs. Execution uses an isolated restricted worker. Rates estimate forward matrix operations.",
 )
-graphs = {preset(i)["name"]: preset(i) for i in range(4)}
+graphs = {preset(i)["name"]: preset(i) for i in range(5)}
 datasets = {"synthetic": "synthetic", "sample": "sample"}
 checkpoints = {"initial": ""}
 lock = asyncio.Lock()
@@ -91,6 +91,7 @@ async def run_model(
     steps: int = 5,
     warm: int = 2,
     trace: bool = False,
+    optimizer: Literal["AdamW", "Muon", "SGD"] = "AdamW",
     lr: float = 0.001,
     schedule: Literal["Constant", "Cosine", "Linear", "Step"] = "Constant",
     seed: int = 42,
@@ -120,6 +121,7 @@ async def run_model(
         device=device,
         precision=precision,
         benchmark=not trace,
+        optimizer=optimizer,
         lr=lr,
         schedule=schedule,
         seed=seed,
@@ -224,6 +226,7 @@ async def start_training(
     graph: str = "Atlas Mini",
     dataset: str = "synthetic",
     steps: int = 5,
+    optimizer: Literal["AdamW", "Muon", "SGD"] = "AdamW",
     lr: float = 0.001,
     device: Literal["CPU", "CUDA"] = "CPU",
 ) -> dict[str, Any]:
@@ -245,6 +248,7 @@ async def start_training(
                     graph=graph,
                     dataset=dataset,
                     steps=steps,
+                    optimizer=optimizer,
                     lr=lr,
                     mode="Training",
                     device=device,

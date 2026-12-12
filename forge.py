@@ -329,6 +329,7 @@ class Forge(QMainWindow):
                 "Two transformer blocks with grouped-query attention",
                 "Continuous 64-channel input with GELU and ReLU",
                 "Four experts with top-2 routing",
+                "Learned positions · 4 causal GPT blocks · 256 token context",
             ]
         ):
             g = preset(i)
@@ -509,7 +510,7 @@ class Forge(QMainWindow):
                 row(button("Toggle theme", self.toggle_theme, "sun", "outline"), None),
                 None,
                 self.brand_logo,
-                label("Atlas Forge    /    Atlas AI     ·     Preview  0.3.1", "muted"),
+                label("Atlas Forge    /    Atlas AI     ·     Preview  0.3.2", "muted"),
                 pad=30,
                 gap=16,
                 role="surface",

@@ -24,7 +24,37 @@ def architecture(g):
 from schedules import rate
 
 
-def checkpoint(path, model, opt, signature, step, cuda):
+def optimizers(model, name, lr):
+    if name == "AdamW":
+        return [torch.optim.AdamW(model.parameters(), lr=lr)]
+    if name == "SGD":
+        return [torch.optim.SGD(model.parameters(), lr=lr, momentum=0.9, nesterov=True)]
+    if name != "Muon":
+        raise ValueError("Unknown optimizer")
+    if not hasattr(torch.optim, "Muon"):
+        raise ValueError(
+            "Muon requires a PyTorch build with torch.optim.Muon (2.10 or later recommended)"
+        )
+    output = model.blocks[str(model.nodes[-1]["id"])]
+    excluded = set(output.parameters())
+    for module in model.modules():
+        if isinstance(module, torch.nn.Embedding):
+            excluded.add(module.weight)
+    matrices, other = [], []
+    for p in model.parameters():
+        if p.requires_grad:
+            (matrices if p.ndim == 2 and p not in excluded else other).append(p)
+    if not matrices:
+        raise ValueError(
+            "Muon needs a hidden matrix such as a Transformer or MoE projection"
+        )
+    opts = [torch.optim.Muon(matrices, lr=lr, adjust_lr_fn="match_rms_adamw")]
+    if other:
+        opts.append(torch.optim.AdamW(other, lr=lr))
+    return opts
+
+
+def checkpoint(path, model, opts, signature, step, cuda):
     target = Path(path)
     tensors = {
         "model." + k: v.detach().contiguous().cpu()
@@ -33,9 +63,11 @@ def checkpoint(path, model, opt, signature, step, cuda):
     tensors["rng"] = torch.get_rng_state()
     if cuda:
         tensors["cuda_rng"] = torch.cuda.get_rng_state()
-    for i, fields in opt.state_dict()["state"].items():
-        for key, value in fields.items():
-            tensors[f"adam.{i}.{key}"] = value.detach().contiguous().cpu()
+    for j, opt in enumerate(opts):
+        prefix = "adam" if "optimizer" not in signature else f"opt{j}"
+        for i, fields in opt.state_dict()["state"].items():
+            for key, value in fields.items():
+                tensors[f"{prefix}.{i}.{key}"] = value.detach().contiguous().cpu()
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as t:
         pass
     try:
@@ -53,7 +85,7 @@ def checkpoint(path, model, opt, signature, step, cuda):
         Path(t.name).unlink(missing_ok=True)
 
 
-def restore(path, model, opt, signature, cuda):
+def restore(path, model, opts, signature, cuda):
     with safe_open(str(path), framework="pt") as f:
         meta = f.metadata() or {}
     if meta.get("format") != "atlas-1" or json.loads(meta["signature"]) != signature:
@@ -64,12 +96,14 @@ def restore(path, model, opt, signature, cuda):
     model.load_state_dict(
         {k[6:]: v for k, v in state.items() if k.startswith("model.")}
     )
-    saved = opt.state_dict()
-    for k, v in state.items():
-        if k.startswith("adam."):
-            _, index, field = k.split(".")
-            saved["state"].setdefault(int(index), {})[field] = v
-    opt.load_state_dict(saved)
+    for j, opt in enumerate(opts):
+        prefix = "adam" if "optimizer" not in signature else f"opt{j}"
+        saved = opt.state_dict()
+        for k, v in state.items():
+            if k.startswith(prefix + "."):
+                _, index, field = k.split(".")
+                saved["state"].setdefault(int(index), {})[field] = v
+        opt.load_state_dict(saved)
     torch.set_rng_state(state["rng"])
     if cuda:
         torch.cuda.set_rng_state(state["cuda_rng"])

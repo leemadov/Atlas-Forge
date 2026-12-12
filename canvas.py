@@ -74,8 +74,12 @@ colors = dict(
 )
 
 
-icons.update({"Local attention": "network", "State space": "workflow"})
-colors.update({"Local attention": "#75bbef", "State space": "#82d6ad"})
+icons.update(
+    {"Position": "grid-3x3", "Local attention": "network", "State space": "workflow"}
+)
+colors.update(
+    {"Position": "#62ceba", "Local attention": "#75bbef", "State space": "#82d6ad"}
+)
 
 
 @lru_cache(None)
@@ -109,6 +113,7 @@ class Library(QListWidget):
                 "CORE",
                 [
                     "Embedding",
+                    "Position",
                     "Linear",
                     "Transformer",
                     "Attention",

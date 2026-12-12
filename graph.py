@@ -14,6 +14,7 @@ defaults = {
     "SiLU": {},
     "Residual": {},
     "Custom": dict(path=""),
+    "Position": dict(context=256),
     "State space": {},
     "Local attention": dict(heads=4, window=16),
 }
@@ -33,12 +34,19 @@ def node(i, kind, inputs, x=0, y=0, **kwargs):
 
 
 def preset(which=0):
-    names = ["Atlas Mini", "Grouped Query", "Micro MLP", "Sparse Experts"]
+    names = [
+        "Atlas Mini",
+        "Grouped Query",
+        "Micro MLP",
+        "Sparse Experts",
+        "nanoGPT Mini",
+    ]
     specs = [
         ["Embedding", "LayerNorm", "Attention", "Residual", "Transformer", "Linear"],
         ["Embedding", "Transformer", "RMSNorm", "Linear"],
         ["Linear", "GELU", "Linear", "ReLU", "Linear"],
         ["Embedding", "Attention", "MoE", "LayerNorm", "Linear"],
+        ["Embedding", "Position", "Transformer", "LayerNorm", "Linear"],
     ][which]
     nodes = []
     for i, k in enumerate(specs):
@@ -48,6 +56,8 @@ def preset(which=0):
         if k == "Transformer" and which == 1:
             n["config"]["kv"] = 2
             n["repeat"] = 2
+        if k == "Transformer" and which == 4:
+            n["repeat"] = 4
         if i == len(specs) - 1:
             n["config"]["width"] = 256
         nodes.append(n)
@@ -186,6 +196,9 @@ def analyze(g, b=2, s=32):
         if k == "Linear":
             p = d * w
             f = 2 * p
+        if k == "Position":
+            check(s <= c["context"], "Sequence exceeds learned position context")
+            p = d * c["context"]
         if k == "State space":
             p = d * d + d
             f = 2 * d * d

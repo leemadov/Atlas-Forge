@@ -19,6 +19,14 @@ class Workbench(QWidget):
     def __init__(self, window):
         super().__init__()
         self.host = window
+        self.optimizer = combo(["AdamW", "Muon", "SGD"])
+        self.optimizer.setToolTip(
+            "Muon updates hidden matrices with AdamW for embeddings, output and vectors. SGD uses Nesterov momentum."
+        )
+        self.optimizer.setCurrentText(window.settings.value("optimizer", "AdamW"))
+        self.optimizer.currentTextChanged.connect(
+            lambda value: window.settings.setValue("optimizer", value)
+        )
         self.lr = decimal(0.001, 0.000001, 1)
         self.schedule = combo(["Constant", "Cosine", "Linear", "Step"])
         self.horizon = spin(100)
@@ -81,6 +89,7 @@ class Workbench(QWidget):
         self.curve.setMinimumHeight(105)
         page(
             "Train",
+            row(label("Optimizer"), self.optimizer, None),
             row(label("Learning rate"), self.lr, None, self.schedule),
             row(label("Horizon"), self.horizon, None, label("Clip norm"), self.clip),
             self.curve,
@@ -234,6 +243,7 @@ class Workbench(QWidget):
 
     def settings(self):
         return dict(
+            optimizer=self.optimizer.currentText(),
             lr=self.lr.value(),
             schedule=self.schedule.currentText(),
             clip=self.clip.value(),

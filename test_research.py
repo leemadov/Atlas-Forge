@@ -142,3 +142,49 @@ class Research(unittest.TestCase):
             "Playground", job, dict(prompt="atlas", temperature=0.9), lambda **m: None
         )
         self.assertEqual(len(out["top_probabilities"]), 1)
+
+    def test_nano_and_optimizers(self):
+        g = preset(4)
+        with self.assertRaisesRegex(ValueError, "context"):
+            analyze(g, 1, 257)
+        model = AtlasModel(g)
+        x = torch.arange(16)[None]
+        torch.testing.assert_close(
+            model(x)[:, :8], model(x[:, :8]), atol=1e-5, rtol=1e-4
+        )
+        for name in ["SGD", "Muon"]:
+            if name == "Muon" and not hasattr(torch.optim, "Muon"):
+                continue
+            args = dict(
+                mode="Training",
+                dataset="sample",
+                optimizer=name,
+                seq=16,
+                schedule="Cosine",
+            )
+            path = str(self.d / "train.safetensors")
+            full = run(g, steps=4, **args)
+            first = run(g, steps=2, checkpoint=path, **args)
+            last = run(g, steps=2, resume=path, **args)
+            self.assertEqual(full["losses"], first["losses"] + last["losses"])
+            self.assertEqual(full["evaluation"], last["evaluation"])
+            with self.assertRaisesRegex(ValueError, "match"):
+                run(
+                    g,
+                    steps=1,
+                    resume=path,
+                    mode="Training",
+                    dataset="sample",
+                    seq=16,
+                    schedule="Cosine",
+                )
+
+    def test_moe_top_one(self):
+        g = preset(3)
+        g["nodes"][2]["config"]["top"] = 1
+        model = AtlasModel(g)
+        router = model.blocks["2"][0].router.weight
+        before = router.detach().clone()
+        model(torch.arange(16)[None]).square().mean().backward()
+        torch.optim.SGD(model.parameters(), lr=0.1).step()
+        self.assertFalse(torch.equal(before, router))

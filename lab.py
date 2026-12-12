@@ -126,6 +126,7 @@ class Lab(QWidget):
             "Capture",
             "Accuracy",
             "Perplexity",
+            "Optimizer",
             "LR",
             "Median ms",
             "Tokens/s",
@@ -198,6 +199,7 @@ class Lab(QWidget):
                 "device",
                 "steps",
                 "warm",
+                "optimizer",
                 "lr",
                 "clip",
                 "seed",
@@ -261,6 +263,7 @@ class Lab(QWidget):
                 "Trace" if r.get("trace_enabled") else "Bench",
                 r.get("evaluation", {}).get("accuracy"),
                 r.get("evaluation", {}).get("perplexity"),
+                r.get("optimizer", "AdamW") if r["mode"] == "Training" else None,
                 r.get("lr") if r["mode"] == "Training" else None,
                 r["ms"],
                 r["tps"],
@@ -309,7 +312,7 @@ class Lab(QWidget):
         r = runs[0]
         diff = [
             k
-            for k in "hardware device precision batch seq dataset warm steps mode torch weights weight_mode cpu_threads gpu_duty gpu_memory trace_enabled packed_projections validation_batches lr schedule seed clip horizon start_step".split()
+            for k in "hardware device precision batch seq dataset warm steps mode torch weights weight_mode cpu_threads gpu_duty gpu_memory trace_enabled packed_projections validation_batches optimizer lr schedule seed clip horizon start_step".split()
             if any(a.get(k) != r.get(k) for a in runs)
         ]
         self.details.setText(

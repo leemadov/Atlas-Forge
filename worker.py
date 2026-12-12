@@ -147,6 +147,7 @@ def execute(
     cpu_threads=2,
     gpu_memory=100,
     gpu_duty=100,
+    optimizer="AdamW",
 ):
     check_inputs(g, weights)
     if not (
@@ -260,7 +261,7 @@ def execute(
         if isinstance(m, Attention):
             m.capture_head = capture_head
 
-    opt = torch.optim.AdamW(model.parameters(), lr=lr) if train else None
+    opts = training.optimizers(model, optimizer, lr) if train else []
     data = Batches(
         dataset, batch, seq, vocab, out, dev, dtype, validation_batches, tokenizer
     )
@@ -290,6 +291,8 @@ def execute(
         seed=seed,
         validation_batches=validation_batches,
     )
+    if train and optimizer != "AdamW":
+        signature["optimizer"] = optimizer
     offset = 0
     probabilities = []
 
@@ -330,7 +333,7 @@ def execute(
     def step(inp, update):
         with torch.set_grad_enabled(update):
             if update:
-                opt.zero_grad(set_to_none=True)
+                model.zero_grad(set_to_none=True)
             z = model(inp)
             l = loss(z, y) if update else None
             if update:
@@ -339,7 +342,8 @@ def execute(
                     torch.nn.utils.clip_grad_norm_(
                         model.parameters(), clip, error_if_nonfinite=True
                     )
-                opt.step()
+                for opt in opts:
+                    opt.step()
             if gen:
                 values, indices = z[:, -1].float().topk(min(top_k, out), dim=-1)
                 if temperature:
@@ -370,13 +374,14 @@ def execute(
             pace_gpu(warm_start, gpu_duty)
     if train and warm:
         model.load_state_dict(initial)
-        opt.zero_grad(set_to_none=True)
-        opt.state.clear()
+        model.zero_grad(set_to_none=True)
+        for opt in opts:
+            opt.state.clear()
         del initial
     sync()
     probabilities.clear()
     if resume:
-        offset = training.restore(resume, model, opt, signature, cuda)
+        offset = training.restore(resume, model, opts, signature, cuda)
         with open(resume, "rb") as fp:
             fingerprint = hashlib.file_digest(fp, "sha256").hexdigest()
     if cuda:
@@ -422,7 +427,8 @@ def execute(
     for i in range(steps):
         if train:
             rates.append(training.rate(lr, schedule, offset + i, horizon))
-            opt.param_groups[0]["lr"] = rates[-1]
+            for opt in opts:
+                opt.param_groups[0]["lr"] = rates[-1]
         if (offset + i) and not gen and data.count > 1:
             x, y = data.get(offset + i)
         if cuda and (w := power()) is not None:
@@ -462,7 +468,9 @@ def execute(
         elif recorder:
             events = recorder.collect()
         if checkpoint and ((i + 1) % interval == 0 or i + 1 == steps):
-            training.checkpoint(checkpoint, model, opt, signature, offset + i + 1, cuda)
+            training.checkpoint(
+                checkpoint, model, opts, signature, offset + i + 1, cuda
+            )
         if gen:
             tokens.append(token[0].item())
             x = torch.cat([x, token], dim=1)[:, -seq:]
@@ -501,6 +509,7 @@ def execute(
     result = dict(
         name=g["name"],
         graph_hash=signature["graph"],
+        optimizer=optimizer if train else None,
         seed=seed,
         lr=lr,
         schedule=schedule,
