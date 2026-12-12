@@ -1,0 +1,7 @@
+PySide6-Essentials>=6.8,<6.12
+pyqtgraph>=0.13.7,<0.15
+numpy>=1.26,<3
+psutil>=6
+nvidia-ml-py>=12
+safetensors>=0.5
+torch>=2.7
