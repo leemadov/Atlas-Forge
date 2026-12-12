@@ -2,6 +2,14 @@ import os, platform
 import psutil
 
 
+def on_wine():
+    if os.name != "nt":
+        return False
+    import ctypes
+
+    return hasattr(ctypes.windll.ntdll, "wine_get_version")
+
+
 def cpu_name():
     if os.path.exists("/proc/cpuinfo"):
         with open("/proc/cpuinfo") as f:

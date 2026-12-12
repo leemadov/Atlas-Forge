@@ -6,7 +6,7 @@ A local PySide6 architecture editor, PyTorch runner, trace viewer and benchmark 
 
 Extract the entire Windows x64 CPU ZIP to a local folder before running **Atlas Forge.exe**. Keep the app and runtime directories beside it. Python and the CPU build of PyTorch are included. Run diagnostics.bat to test the packaged runtime. The package is unsigned. Verify its SHA-256 digest before running. For NVIDIA execution use the source installation below with a compatible CUDA wheel.
 
-This is a developer preview for small local experiments. It has no production certification. Review [security and deployment](SECURITY.md) for restricted mode and storage. Set ATLAS_RESTRICTED=1 to prevent loading custom Python and require SafeTensors. The Windows archive has been exercised under Wine. Native Windows and NVIDIA validation are separate checks.
+This is a developer preview for small local experiments. It has no production certification. Review [security and deployment](SECURITY.md) for restricted mode and storage. Set ATLAS_RESTRICTED=1 to prevent loading custom Python and require SafeTensors. The Windows archive has been exercised under Wine 10. Optional PyTorch operator profiling is disabled under Wine because the profiler can hang on exit. Normal Trace capture works independently. Native Windows and NVIDIA validation are separate checks.
 
 ## Install from source
 

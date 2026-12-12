@@ -1,5 +1,6 @@
 import os, sys, json
 from copy import deepcopy
+from telemetry import on_wine
 from storage import atomic_save, check_inputs
 from lab import *
 from graph import preset, node, hf, analyze, export, import_python
@@ -95,6 +96,10 @@ class Forge(QMainWindow):
         self.steps = spin(10, 10000)
         self.profile = QCheckBox("Collect PyTorch operator profile on traced runs")
         self.profile.setChecked(self.settings.value("profile", False, type=bool))
+        if on_wine():
+            self.profile.setChecked(False)
+            self.profile.setEnabled(False)
+            self.profile.setText("PyTorch operator profiling unavailable under Wine")
         self.trace = Trace()
         self.hardware = Hardware()
         self.lab = Lab(HOME / "lab.db", lambda: self.dispatch(True))

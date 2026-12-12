@@ -5,7 +5,13 @@ from time import perf_counter as clock
 from pathlib import Path
 from graph import analyze, order
 from storage import check_inputs
-from telemetry import Sensors, cpu_name
+from telemetry import Sensors, cpu_name, on_wine
+
+if on_wine():
+    # Wine 10 does not implement the NUMA affinity API used by Intel OpenMP.
+    import os
+
+    os.environ.setdefault("KMP_AFFINITY", "disabled")
 from model import torch, Attention, AtlasModel, F
 
 
@@ -100,6 +106,8 @@ def execute(
     emit=send,
 ):
     check_inputs(g, weights)
+    if profile and on_wine():
+        raise ValueError("PyTorch operator profiling requires native Windows or Linux")
     g = {**g, "nodes": order(g)}
     a = analyze(g, batch, seq)
     if a["train"] > 1.5e9 or sum(n["repeat"] for n in g["nodes"]) > 512:

@@ -8,7 +8,7 @@ import time
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from graph import preset, analyze, export, number, hf, import_python
 from worker import execute, AtlasModel, torch
-from telemetry import Sensors
+from telemetry import Sensors, on_wine
 
 
 class Engine(unittest.TestCase):
@@ -146,8 +146,15 @@ class Engine(unittest.TestCase):
             self.assertEqual(result["tps"], 6 / result["seconds"])
             torch.save(AtlasModel(g).state_dict(), path + ".pt")
             execute(g, steps=1, weights=path + ".pt", emit=emit)
-            execute(g, steps=2, profile=True, emit=emit)
-            self.assertTrue(any("profile" in m for m in messages))
+
+    def test_operator_profiler(self):
+        if on_wine():
+            with self.assertRaisesRegex(ValueError, "native Windows"):
+                execute(preset(), steps=2, profile=True)
+            return
+        messages = []
+        execute(preset(), steps=2, profile=True, emit=lambda **m: messages.append(m))
+        self.assertTrue(any("profile" in m for m in messages))
 
     def test_sensors(self):
         s = Sensors()
