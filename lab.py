@@ -115,6 +115,8 @@ class Lab(QWidget):
         self.columns = [
             "Model",
             "Mode",
+            "Dataset",
+            "Weights",
             "Median ms",
             "Tokens/s",
             "Samples/s",
@@ -178,11 +180,20 @@ class Lab(QWidget):
                 "SELECT created,payload FROM runs ORDER BY id DESC"
             )
         ]
+        for result in self.results:
+            result.setdefault("weight_mode", "Dense")
         self.table.setRowCount(len(self.results))
         for i, r in enumerate(self.results):
             values = [
                 r["name"],
                 r["mode"],
+                r["dataset"].split("/")[0]
+                + (
+                    " · " + r["dataset"].split("/")[1][:8]
+                    if not r["dataset"].startswith("synthetic")
+                    else ""
+                ),
+                r["weight_mode"],
                 r["ms"],
                 r["tps"],
                 r["samples"],
@@ -230,7 +241,7 @@ class Lab(QWidget):
         r = runs[0]
         diff = [
             k
-            for k in "hardware device precision batch seq dataset warm steps mode torch weights".split()
+            for k in "hardware device precision batch seq dataset warm steps mode torch weights weight_mode".split()
             if any(a[k] != r[k] for a in runs)
         ]
         self.details.setText(

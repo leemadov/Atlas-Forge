@@ -7,15 +7,36 @@ from torch import nn
 import torch.nn.functional as F
 
 
+def ternary_weight(weight):
+    """Row-wise abs-mean quantization, with a straight-through gradient."""
+    with torch.no_grad():
+        scale = weight.float().abs().mean(dim=1, keepdim=True).clamp_min(1e-8)
+        quantized = ((weight.float() / scale).round().clamp(-1, 1) * scale).to(
+            weight.dtype
+        )
+    return (
+        quantized + (weight - weight.detach()) if torch.is_grad_enabled() else quantized
+    )
+
+
+class Projection(nn.Linear):
+    ternary = False
+
+    def forward(self, x):
+        return F.linear(
+            x, ternary_weight(self.weight) if self.ternary else self.weight, self.bias
+        )
+
+
 class Attention(nn.Module):
     def __init__(self, width, heads, kv, causal, rope=False):
         super().__init__()
         self.heads, self.kv, self.size = heads, kv, width // heads
         self.causal, self.rope = causal, rope
-        self.query = nn.Linear(width, width, bias=False)
-        self.key = nn.Linear(width, kv * self.size, bias=False)
-        self.value = nn.Linear(width, kv * self.size, bias=False)
-        self.output = nn.Linear(width, width, bias=False)
+        self.query = Projection(width, width, bias=False)
+        self.key = Projection(width, kv * self.size, bias=False)
+        self.value = Projection(width, kv * self.size, bias=False)
+        self.output = Projection(width, width, bias=False)
         self.capture = False
         self.weights = None
 
@@ -53,9 +74,9 @@ class Attention(nn.Module):
 class FeedForward(nn.Module):
     def __init__(self, width, hidden, gated=False):
         super().__init__()
-        self.up = nn.Linear(width, hidden, bias=False)
-        self.gate = nn.Linear(width, hidden, bias=False) if gated else None
-        self.down = nn.Linear(hidden, width, bias=False)
+        self.up = Projection(width, hidden, bias=False)
+        self.gate = Projection(width, hidden, bias=False) if gated else None
+        self.down = Projection(hidden, width, bias=False)
 
     def forward(self, x):
         y = self.up(x)
@@ -82,7 +103,7 @@ class MoE(nn.Module):
     def __init__(self, width, hidden, experts, top):
         super().__init__()
         self.top = top
-        self.router = nn.Linear(width, experts, bias=False)
+        self.router = Projection(width, experts, bias=False)
         self.experts = nn.ModuleList(FeedForward(width, hidden) for _ in range(experts))
 
     def forward(self, x):
@@ -109,7 +130,7 @@ def layer(kind, width_in, config, custom):
     if kind == "Embedding":
         return nn.Embedding(c["vocab"], c["width"])
     if kind == "Linear":
-        return nn.Linear(d, c["width"], bias=False)
+        return Projection(d, c["width"], bias=False)
     if kind == "Attention":
         return Attention(d, **c)
     if kind == "Transformer":
@@ -132,7 +153,8 @@ def layer(kind, width_in, config, custom):
 class AtlasModel(nn.Module):
     def __init__(self, graph=None, custom=None):
         super().__init__()
-        self.nodes = (graph if graph is not None else ARCHITECTURE)["nodes"]
+        graph = graph if graph is not None else ARCHITECTURE
+        self.nodes = graph["nodes"]
         self.blocks = nn.ModuleDict()
         widths = {}
         for n in self.nodes:
@@ -143,6 +165,11 @@ class AtlasModel(nn.Module):
             self.blocks[str(i)] = nn.ModuleList(
                 layer(n["kind"], d, n["config"], custom) for _ in range(count)
             )
+
+        if graph.get("ternary", False):
+            for block in self.modules():
+                if isinstance(block, Projection):
+                    block.ternary = True
 
     def forward(self, inputs):
         outputs = {}

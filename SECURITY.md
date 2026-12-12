@@ -7,3 +7,5 @@ Set ATLAS_RESTRICTED=1 in the launching environment to reject custom Python and 
 Set ATLAS_HOME to a writable per-user directory for settings and SQLite benchmark history. Avoid shared or network-mounted databases. Back up this folder before upgrades. No remote service, usage reporting or automatic update check is required. Review the pinned dependencies and local deployment requirements before each release.
 
 Report sensitive issues privately to the repository owner via GitHub private vulnerability reporting when available. Do not post private models, credentials or sensitive execution data in public issues.
+
+MCP only grants file access through operator-provided aliases. Register files in access-controlled directories and avoid symlinks to mutable input locations. A client can request model execution, architecture source, hashes, loss, activation statistics and hardware information. Only connect trusted clients. Their own data handling and retention policies apply. The desktop and MCP CUDA worker may launch the executable specified by ATLAS_CUDA_PYTHON. Protect this setting and the target environment from untrusted changes.

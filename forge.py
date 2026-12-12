@@ -63,8 +63,26 @@ class Forge(QMainWindow):
         self.name = label("", "sub")
         self.name.setMaximumWidth(185)
         self.mode = combo(["Inference", "Training", "Generate"])
+        self.dataset = combo(["Synthetic", "Sample text", "Open dataset…"])
+        self.dataset.setFixedWidth(143)
+        self.dataset.setToolTip(
+            "Dataset for Trace and benchmarks · local text, token JSON or SafeTensors"
+        )
+        self.dataset_path = "synthetic"
+        self.last_dataset = None
+        self.dataset.currentIndexChanged.connect(self.choose_data)
+        self.weight_mode = combo(["Dense", "Ternary"])
+        self.weight_mode.setToolTip(
+            "Ternary uses scaled −1, 0, +1 projections with floating-point compute"
+        )
+        self.weight_mode.currentIndexChanged.connect(self.set_weights_mode)
+        self.cuda_python = os.getenv("ATLAS_CUDA_PYTHON", "")
+        if self.cuda_python and not Path(self.cuda_python).is_absolute():
+            self.cuda_python = ""
         self.device = combo(
-            ["CPU"] if os.getenv("ATLAS_CPU_BUILD") == "1" else ["CPU", "CUDA"]
+            ["CPU"]
+            if os.getenv("ATLAS_CPU_BUILD") == "1" and not self.cuda_python
+            else ["CPU", "CUDA"]
         )
         self.precision = combo(["FP32", "BF16"])
         self.device.setCurrentText(self.settings.value("device", "CPU"))
@@ -83,6 +101,8 @@ class Forge(QMainWindow):
             button("", lambda: self.history(False), "undo-2", "", "Undo"),
             button("", lambda: self.history(True), "redo-2", "", "Redo"),
             (self.status, 1),
+            self.dataset,
+            self.weight_mode,
             self.device,
             self.precision,
             self.mode,
@@ -152,6 +172,35 @@ class Forge(QMainWindow):
         if self.settings.contains("split"):
             self.mainSplit.restoreState(self.settings.value("split"))
         QTimer.singleShot(100, self.canvas.fit)
+
+    def choose_data(self, index):
+        if index in (0, 1):
+            self.dataset_path = ("synthetic", "sample")[index]
+        elif index == 2:
+            path, _ = QFileDialog.getOpenFileName(
+                self,
+                "Select local dataset",
+                "",
+                "Datasets (*.txt *.json *.safetensors)",
+            )
+            self.dataset.blockSignals(True)
+            if path:
+                self.dataset_path = self.last_dataset = path
+                if self.dataset.count() == 3:
+                    self.dataset.addItem("")
+                self.dataset.setItemText(3, Path(path).name)
+            self.dataset.setCurrentIndex(
+                {"synthetic": 0, "sample": 1}.get(self.dataset_path, 3)
+            )
+            self.dataset.blockSignals(False)
+        elif index == 3:
+            self.dataset_path = self.last_dataset
+        self.dataset.setToolTip(self.dataset_path)
+
+    def set_weights_mode(self, index):
+        self.remember()
+        self.g["ternary"] = index == 1
+        self.refresh()
 
     def goto(self, i):
         self.stack.setCurrentIndex(i)
@@ -350,7 +399,7 @@ class Forge(QMainWindow):
                 row(button("Toggle theme", self.toggle_theme, "sun", "outline"), None),
                 None,
                 self.brand_logo,
-                label("Atlas Forge    /    Atlas AI     ·     Prototype  0.1", "muted"),
+                label("Atlas Forge    /    Atlas AI     ·     Preview  0.2", "muted"),
                 pad=30,
                 gap=16,
                 role="surface",
@@ -531,6 +580,9 @@ class Forge(QMainWindow):
         self.inspector.verticalScrollBar().setValue(pos)
 
     def refresh(self, *_):
+        self.weight_mode.blockSignals(True)
+        self.weight_mode.setCurrentIndex(int(self.g.get("ternary") is True))
+        self.weight_mode.blockSignals(False)
         self.name.setText(self.g["name"])
         try:
             self.a = analyze(self.g, self.batch.value(), self.seq.value())
@@ -704,6 +756,8 @@ class Forge(QMainWindow):
                 ):
                     raise ValueError("Malformed layer")
                 seen.add(n["id"])
+            if type(g.get("ternary", False)) != bool:
+                raise ValueError("Invalid ternary setting")
             self.replace(g)
         except Exception as e:
             self.warn(e)
@@ -783,6 +837,7 @@ class Forge(QMainWindow):
                 return
         self.job = dict(
             g=deepcopy(self.g),
+            dataset=self.dataset_path,
             batch=self.batch.value(),
             seq=self.seq.value(),
             mode=self.mode.currentText(),
@@ -820,11 +875,24 @@ class Forge(QMainWindow):
         self.proc.readyReadStandardOutput.connect(self.receive)
         self.proc.readyReadStandardError.connect(self.stderr)
         self.proc.finished.connect(self.finished)
-        python = Path(sys.executable)
+        python = Path(
+            self.cuda_python
+            if self.job["device"] == "CUDA" and self.cuda_python
+            else sys.executable
+        )
         if python.name.lower() == "pythonw.exe":
             python = python.with_name("python.exe")
         self.proc.errorOccurred.connect(self.process_error)
-        self.proc.start(str(python), ["-B", "-X", "utf8", "-u", "worker.py"])
+        self.proc.start(
+            str(python),
+            [
+                "-B",
+                "-X",
+                "utf8",
+                "-u",
+                str(Path(__file__).with_name("worker.py").resolve()),
+            ],
+        )
         self.proc.write(json.dumps(self.job).encode() + b"\n")
         self.proc.closeWriteChannel()
 
@@ -860,7 +928,12 @@ class Forge(QMainWindow):
                 self.stats["TOKENS / S"].setText(f"{m['speed']:,.0f}")
                 if m["ops"] is not None:
                     self.rate = m["ops"] * count / m["elapsed"]
-                    key = self.job["device"] + " · " + self.job["precision"]
+                    key = (
+                        self.job["device"]
+                        + " · "
+                        + self.job["precision"]
+                        + (" · Ternary" if self.job["g"].get("ternary") else "")
+                    )
                     values = self.session.setdefault(key, [0, 0])
                     values[0] += m["ops"] * (count - self.accounted)
                     self.accounted = count

@@ -16,6 +16,105 @@ class Engine(unittest.TestCase):
     def setUpClass(cls):
         torch.set_num_threads(2)
 
+    def test_local_datasets(self):
+        from forge_data import Batches
+        from safetensors.torch import save_file
+        import json
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "data.json"
+            path.write_text(json.dumps(list(range(50))))
+
+            def read(p):
+                return Batches(str(p), 2, 4, 256, 256, "cpu", torch.float32)
+
+            data = read(path)
+            self.assertEqual(data.get(1)[0].flatten().tolist(), list(range(8, 16)))
+            self.assertLess(data.get(data.count - 1)[1].max(), data.get(-1)[0].min())
+            self.assertEqual(data.get(1)[1].flatten().tolist(), list(range(9, 17)))
+            path.write_text("[999]")
+            with self.assertRaises(ValueError):
+                read(path)
+            path = Path(d) / "data.txt"
+            path.write_text("Some text and more. " * 15, encoding="utf-8")
+            key = read(path).key
+            path.write_text("Other text. " * 50)
+            self.assertNotEqual(key, read(path).key)
+            p = Path(d) / "features.safetensors"
+            save_file(
+                dict(inputs=torch.rand(256, 64), targets=torch.arange(256)), str(p)
+            )
+            r = execute(
+                preset(2),
+                mode="Training",
+                dataset=str(p),
+                steps=2,
+                benchmark=True,
+                emit=lambda **m: None,
+            )
+            self.assertEqual(len(r["losses"]), 2)
+            self.assertTrue(r["dataset"].startswith("safetensors-v1/"))
+
+    def test_ternary(self):
+        from model import ternary_weight, Projection
+
+        w = torch.tensor([[-2.0, 0.0, 2.0], [0.0, 0.0, 0.0]], requires_grad=True)
+        q = ternary_weight(w)
+        torch.testing.assert_close(
+            q.detach(), torch.tensor([[-4 / 3, 0.0, 4 / 3], [0.0, 0.0, 0.0]])
+        )
+        q.sum().backward()
+        torch.testing.assert_close(w.grad, torch.ones_like(w))
+        g = dict(preset(), ternary=True)
+        m = AtlasModel(g)
+        self.assertTrue(
+            all(b.ternary for b in m.modules() if isinstance(b, Projection))
+        )
+        ns = {}
+        exec(export(g), ns)
+        restored = ns["AtlasModel"]()
+        restored.load_state_dict(m.state_dict())
+        x = torch.randint(256, (2, 8))
+        torch.testing.assert_close(restored(x), m(x))
+        dense = AtlasModel(dict(g, ternary=False))
+        dense.load_state_dict(m.state_dict())
+        self.assertFalse(torch.allclose(dense(x), m(x)))
+        with tempfile.TemporaryDirectory() as d:
+            checkpoint = str(Path(d) / "trained.safetensors")
+            r = execute(
+                g,
+                mode="Training",
+                steps=2,
+                dataset="sample",
+                output=checkpoint,
+                emit=lambda **m: None,
+            )
+            self.assertEqual(r["weight_mode"], "Ternary")
+            self.assertTrue(torch.isfinite(torch.tensor(r["losses"])).all())
+            execute(
+                g,
+                mode="Generate",
+                steps=2,
+                dataset="sample",
+                weights=checkpoint,
+                emit=lambda **m: None,
+            )
+
+    @unittest.skipUnless(torch.cuda.is_available(), "NVIDIA CUDA unavailable")
+    def test_cuda_ternary(self):
+        g = dict(preset(), ternary=True)
+        for mode in ("Training", "Inference", "Generate"):
+            r = execute(
+                g,
+                mode=mode,
+                device="CUDA",
+                dataset="sample",
+                steps=2,
+                emit=lambda **m: None,
+            )
+            self.assertGreater(r["peak"], 0)
+            self.assertEqual(r["weight_mode"], "Ternary")
+
     def test_export(self):
         for i in range(4):
             graph = preset(i)
@@ -221,6 +320,10 @@ class Desktop(unittest.TestCase):
                     w.open()
                 self.assertEqual(w.g["name"], "graph")
                 w.warn = lambda msg: print("UI error", msg)
+                w.weight_mode.setCurrentIndex(1)
+                w.dataset.setCurrentIndex(1)
+                self.assertEqual(w.dataset_path, "sample")
+                self.assertTrue(w.g["ternary"])
                 w.steps.setValue(2)
                 w.dispatch()
                 for _ in range(1200):
@@ -235,7 +338,7 @@ class Desktop(unittest.TestCase):
                 w.trace.replay()
                 QTest.qWait(270)
                 self.assertGreater(w.trace.pos.value(), 0)
-                self.assertEqual(w.session["CPU · FP32"][0], w.a["ops"] * 2)
+                self.assertEqual(w.session["CPU · FP32 · Ternary"][0], w.a["ops"] * 2)
             finally:
                 w.close()
                 app.processEvents()

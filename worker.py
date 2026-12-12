@@ -13,6 +13,7 @@ if on_wine():
 
     os.environ.setdefault("KMP_AFFINITY", "disabled")
 from model import torch, Attention, AtlasModel, F
+from forge_data import Batches
 
 
 def send(**msg):
@@ -103,6 +104,7 @@ def execute(
     profile=False,
     weights="",
     output="",
+    dataset="synthetic",
     emit=send,
 ):
     check_inputs(g, weights)
@@ -156,19 +158,9 @@ def execute(
         model.load_state_dict(state, strict=True)
     model.to(device=dev, dtype=dtype).train(train)
     opt = torch.optim.AdamW(model.parameters(), lr=0.001) if train else None
-    data_rng = torch.Generator().manual_seed(7)
-
-    def data():
-        if vocab:
-            x = torch.randint(vocab, (batch, seq), generator=data_rng)
-            y = (x + 1) % out
-        else:
-            x = torch.randn(batch, seq, 64, generator=data_rng)
-            y = x.argmax(-1) % out
-        return x.to(dev) if vocab else x.to(dev, dtype), y.to(dev)
-
-    x, y = data()
-    vx, vy = data()
+    data = Batches(dataset, batch, seq, vocab, out, dev, dtype)
+    x, y = data.get(0)
+    vx, vy = data.get(-1)
 
     def sync():
         if cuda:
@@ -236,6 +228,8 @@ def execute(
         )
         profiler.start()
     for i in range(steps):
+        if i and not gen and data.count > 1:
+            x, y = data.get(i)
         if cuda and (w := power()) is not None:
             watts.append(w)
         sync()
@@ -293,6 +287,9 @@ def execute(
                     for k, v in model.state_dict().items()
                 },
                 tmp.name,
+                metadata={
+                    "weight_mode": "ternary-master" if g.get("ternary") else "dense"
+                },
             )
             os.replace(tmp.name, output)
         finally:
@@ -310,7 +307,8 @@ def execute(
         seq=seq,
         steps=steps,
         warm=warm,
-        dataset=f"synthetic-v1/7/{vocab or 'features'}/{out}",
+        dataset=data.key,
+        weight_mode="Ternary" if g.get("ternary") else "Dense",
         weights=fingerprint,
         seconds=duration,
         ms=1000 * statistics.median(times),

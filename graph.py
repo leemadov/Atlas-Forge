@@ -112,6 +112,13 @@ def order(g):
 
 
 def analyze(g, b=2, s=32):
+    if type(g.get("ternary", False)) != bool:
+        raise ValueError("Invalid ternary setting")
+    if g.get("ternary") and not any(
+        n["kind"] in {"Linear", "Transformer", "Attention", "Feed forward", "MoE"}
+        for n in g["nodes"]
+    ):
+        raise ValueError("Ternary mode needs a built-in projection")
     rows = {}
     total = active = ops = acts = 0
     used = set()
