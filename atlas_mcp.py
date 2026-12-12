@@ -91,8 +91,8 @@ async def run_model(
     steps: int = 5,
     warm: int = 2,
     trace: bool = False,
-    optimizer: Literal["AdamW", "Muon", "SGD"] = "AdamW",
-    lr: float = 0.001,
+    optimizer: Literal["AdamW", "nanoGPT (AdamW)", "Muon", "SGD"] = "AdamW",
+    lr: float | None = None,
     schedule: Literal["Constant", "Cosine", "Linear", "Step"] = "Constant",
     seed: int = 42,
 ) -> dict[str, Any]:
@@ -226,8 +226,8 @@ async def start_training(
     graph: str = "Atlas Mini",
     dataset: str = "synthetic",
     steps: int = 5,
-    optimizer: Literal["AdamW", "Muon", "SGD"] = "AdamW",
-    lr: float = 0.001,
+    optimizer: Literal["AdamW", "nanoGPT (AdamW)", "Muon", "SGD"] = "AdamW",
+    lr: float | None = None,
     device: Literal["CPU", "CUDA"] = "CPU",
 ) -> dict[str, Any]:
     """Queue an ephemeral restricted training job. Requires operator flag --allow-jobs."""
@@ -235,7 +235,11 @@ async def start_training(
         raise PermissionError("Background jobs are disabled")
     if len(jobs) >= 16:
         raise ValueError("Job history full. Forget a completed job.")
-    if not 1 <= steps <= 40 or not 0 < lr <= 1 or dataset not in datasets:
+    if (
+        not 1 <= steps <= 40
+        or (lr is not None and not 0 < lr <= 1)
+        or dataset not in datasets
+    ):
         raise ValueError("Check dataset, steps or rate")
     resolve(graph)
     key = uuid.uuid4().hex

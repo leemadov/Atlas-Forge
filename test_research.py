@@ -152,7 +152,7 @@ class Research(unittest.TestCase):
         torch.testing.assert_close(
             model(x)[:, :8], model(x[:, :8]), atol=1e-5, rtol=1e-4
         )
-        for name in ["SGD", "Muon"]:
+        for name in ["SGD", "Muon", "nanoGPT (AdamW)"]:
             if name == "Muon" and not hasattr(torch.optim, "Muon"):
                 continue
             args = dict(
@@ -178,6 +178,27 @@ class Research(unittest.TestCase):
                     seq=16,
                     schedule="Cosine",
                 )
+
+    def test_nanogpt_adamw(self):
+        from training import optimizers
+
+        model = AtlasModel(preset(3))
+        name = "nanoGPT (AdamW)"
+        (opt,) = optimizers(model, name, 0.0006)
+        weights = dict(model.named_parameters())
+        self.assertEqual(len(opt.param_groups), 2)
+        seen = set()
+        for group in opt.param_groups:
+            self.assertEqual(group["betas"], (0.9, 0.95))
+            for p in group["params"]:
+                self.assertEqual(group["weight_decay"], 0.1 if p.ndim >= 2 else 0.0)
+                seen.add(p)
+        self.assertEqual(seen, set(weights.values()))
+        result = run(
+            preset(3), mode="Training", optimizer=name, steps=3, dataset="sample"
+        )
+        self.assertEqual(result["lr"], 0.0006)
+        self.assertEqual(result["optimizer"], name)
 
     def test_moe_top_one(self):
         g = preset(3)

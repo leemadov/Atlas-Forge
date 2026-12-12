@@ -25,6 +25,15 @@ from schedules import rate
 
 
 def optimizers(model, name, lr):
+    if name == "nanoGPT (AdamW)":
+        groups = [
+            {"params": [], "weight_decay": 0.1},
+            {"params": [], "weight_decay": 0.0},
+        ]
+        for p in model.parameters():
+            if p.requires_grad:
+                groups[0 if p.ndim >= 2 else 1]["params"].append(p)
+        return [torch.optim.AdamW(groups, lr=lr, betas=(0.9, 0.95))]
     if name == "AdamW":
         return [torch.optim.AdamW(model.parameters(), lr=lr)]
     if name == "SGD":

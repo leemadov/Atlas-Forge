@@ -1,7 +1,7 @@
 [Setup]
 AppId=AtlasAI.AtlasForge
 AppName=Atlas Forge
-AppVersion=0.3.2
+AppVersion=0.3.3
 AppPublisher=Atlas AI
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -9,7 +9,7 @@ DefaultDirName={localappdata}\Programs\Atlas Forge
 PrivilegesRequired=lowest
 SetupIconFile=atlas.ico
 UninstallDisplayIcon={app}\Atlas Forge.exe
-OutputBaseFilename=Atlas-Forge-0.3.2-Setup
+OutputBaseFilename=Atlas-Forge-0.3.3-Setup
 OutputDir=..\dist
 Compression=lzma2
 SolidCompression=yes

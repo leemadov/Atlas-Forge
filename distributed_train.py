@@ -3,7 +3,7 @@
 import argparse, os, json
 from atlas_cli import read_job
 from graph import analyze
-from schedules import rate
+from schedules import rate, default_lr
 
 
 def train(job, shard=False):
@@ -56,9 +56,13 @@ def train(job, shard=False):
         from training import optimizers
 
         name = job.get("optimizer", "AdamW")
+        if shard and name == "nanoGPT (AdamW)":
+            raise ValueError("nanoGPT needs original parameter dimensions. Select DDP.")
         if shard and name == "Muon":
             raise ValueError("Muon requires unsharded matrices. Select DDP.")
-        opts = optimizers(model if shard else model.module, name, job.get("lr", 0.001))
+        opts = optimizers(
+            model if shard else model.module, name, job.get("lr", default_lr(name))
+        )
         data = Batches(
             job.get("dataset", "synthetic"),
             batch,
@@ -73,13 +77,14 @@ def train(job, shard=False):
         for step in range(job.get("steps", 10)):
             x, y = [t.chunk(world)[dist.get_rank()].to(device) for t in data.get(step)]
             lr = rate(
-                job.get("lr", 0.001),
+                job.get("lr", default_lr(name)),
                 job.get("schedule", "Constant"),
                 step,
                 job.get("horizon", 100),
             )
             for opt in opts:
-                opt.param_groups[0]["lr"] = lr
+                for group in opt.param_groups:
+                    group["lr"] = lr
             model.zero_grad(set_to_none=True)
             loss = torch.nn.functional.cross_entropy(
                 model(x).float().flatten(0, 1), y.flatten()

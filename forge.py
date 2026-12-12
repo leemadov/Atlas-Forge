@@ -510,7 +510,7 @@ class Forge(QMainWindow):
                 row(button("Toggle theme", self.toggle_theme, "sun", "outline"), None),
                 None,
                 self.brand_logo,
-                label("Atlas Forge    /    Atlas AI     ·     Preview  0.3.2", "muted"),
+                label("Atlas Forge    /    Atlas AI     ·     Preview  0.3.3", "muted"),
                 pad=30,
                 gap=16,
                 role="surface",

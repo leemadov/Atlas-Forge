@@ -1,6 +1,7 @@
 """Desktop research and training controls. Long operations run in the model process."""
 
 from ui import *
+from schedules import default_lr
 import json, math
 from experiments import compare, diagnose, roofline
 from storage import atomic_save
@@ -19,15 +20,19 @@ class Workbench(QWidget):
     def __init__(self, window):
         super().__init__()
         self.host = window
-        self.optimizer = combo(["AdamW", "Muon", "SGD"])
+        self.optimizer = combo(["AdamW", "nanoGPT (AdamW)", "Muon", "SGD"])
         self.optimizer.setToolTip(
+            "nanoGPT uses AdamW with β=(0.9, 0.95) and 0.1 weight decay on matrices and higher ranks only.\n"
             "Muon updates hidden matrices with AdamW for embeddings, output and vectors. SGD uses Nesterov momentum."
         )
         self.optimizer.setCurrentText(window.settings.value("optimizer", "AdamW"))
         self.optimizer.currentTextChanged.connect(
             lambda value: window.settings.setValue("optimizer", value)
         )
-        self.lr = decimal(0.001, 0.000001, 1)
+        self.lr = decimal(default_lr(self.optimizer.currentText()), 0.000001, 1)
+        self.optimizer.currentTextChanged.connect(
+            lambda name: self.lr.setValue(default_lr(name))
+        )
         self.schedule = combo(["Constant", "Cosine", "Linear", "Step"])
         self.horizon = spin(100)
         self.clip = decimal(0, 0, 1000)

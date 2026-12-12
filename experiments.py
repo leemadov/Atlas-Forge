@@ -63,6 +63,8 @@ def diagnose(events):
 
 
 def candidates(job, kind):
+    from schedules import default_lr
+
     for option in {
         "Optimize": [0.25, 1, 4],
         "Formats": QUANT,
@@ -71,7 +73,9 @@ def candidates(job, kind):
         trial = deepcopy(job)
         g = trial["g"]
         if kind == "Optimize":
-            trial["lr"] = min(1, job.get("lr", 0.001) * option)
+            trial["lr"] = min(
+                1, job.get("lr", default_lr(job.get("optimizer"))) * option
+            )
             trial["mode"] = "Training"
             name = f"lr {trial['lr']:.6g}"
         elif kind == "Formats":

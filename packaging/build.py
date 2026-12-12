@@ -97,7 +97,7 @@ def build():
     for f in PACKAGE.rglob("*"):
         if f.is_file() and (f.name == ".lock" or f.suffix in {".whl", ".pdb"}):
             f.unlink()
-    name = OUT / "Atlas-Forge-0.3.2-Windows-x64-CPU.zip"
+    name = OUT / "Atlas-Forge-0.3.3-Windows-x64-CPU.zip"
     with zipfile.ZipFile(name, "w", zipfile.ZIP_DEFLATED, compresslevel=5) as z:
         for path in sorted(PACKAGE.rglob("*")):
             if path.is_file() and "__pycache__" not in path.parts:

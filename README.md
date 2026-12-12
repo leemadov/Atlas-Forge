@@ -8,6 +8,12 @@ Extract the entire Windows x64 CPU ZIP to a local folder before running **Atlas 
 
 This is a developer preview for small local experiments. It has no production certification. Review [security and deployment](SECURITY.md) for restricted mode and storage. Set ATLAS_RESTRICTED=1 to prevent loading custom Python and require SafeTensors. The Windows archive has been exercised under Wine 10. Optional PyTorch operator profiling is disabled under Wine because the profiler can hang on exit. Normal Trace capture works independently. Native Windows and NVIDIA validation are separate checks.
 
+## nanoGPT optimizer preset in 0.3.3
+
+Choose **Workbench → Train → Optimizer → nanoGPT (AdamW)** for any architecture, including Sparse Experts. This implements the [original nanoGPT parameter grouping](https://github.com/karpathy/nanoGPT/blob/master/model.py) and [optimizer defaults](https://github.com/karpathy/nanoGPT/blob/master/train.py). AdamW uses betas (0.9, 0.95), with 0.1 weight decay on rank-two and higher tensors including embeddings, and zero decay on vectors and scalars. Selecting the optimizer sets the editable base learning rate to 0.0006. Atlas schedules, clipping and training duration remain independent. Regular AdamW and Muon are separate choices. The nanoGPT Mini architecture is optional.
+
+Set `"optimizer": "nanoGPT (AdamW)"` in a CLI training manifest or MCP training call. The same preset supports DDP and local checkpoint resume. FSDP flattens the parameters, so use DDP to preserve rank-based grouping.
+
 ## Models and optimizers in 0.3.2
 
 In Models, load **nanoGPT Mini** or **Sparse Experts**. Select Sample text or a local dataset, open Workbench → Train, select an optimizer and click Start training. Use Benchmarks in Training mode for controlled comparisons. For a CLI job set `"preset": 4` (nanoGPT Mini) or `"preset": 3` (Sparse Experts), `"mode": "Training"` and `"optimizer": "Muon"`. MCP run_model and start_training accept the model name and optimizer.

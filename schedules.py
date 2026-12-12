@@ -1,6 +1,10 @@
 import math
 
 
+def default_lr(optimizer):
+    return 0.0006 if optimizer == "nanoGPT (AdamW)" else 0.001
+
+
 def rate(base, kind, step, horizon):
     fraction = min(step / max(horizon, 1), 1)
     return (
