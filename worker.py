@@ -1,7 +1,7 @@
 """One isolated process per run. Protocol is newline-delimited JSON."""
 
 import sys, json, statistics, runpy, hashlib, os
-from time import perf_counter as clock
+from time import perf_counter as clock, sleep
 from pathlib import Path
 from graph import analyze, order, weight_mode
 from storage import check_inputs
@@ -103,6 +103,15 @@ class Recorder:
         return result
 
 
+def pace_gpu(start, duty):
+    """Include actual scheduler delay in reported step duration."""
+    elapsed = clock() - start
+    if duty < 100:
+        sleep(elapsed * (100 - duty) / duty)
+        elapsed = clock() - start
+    return elapsed
+
+
 def execute(
     g,
     mode="Inference",
@@ -135,10 +144,17 @@ def execute(
     expected_dataset="",
     expected_weights="",
     emit=send,
+    cpu_threads=2,
+    gpu_memory=100,
+    gpu_duty=100,
 ):
     check_inputs(g, weights)
     if not (
-        1 <= steps <= 100000
+        all(type(x) is int for x in (cpu_threads, gpu_memory, gpu_duty))
+        and 1 <= cpu_threads <= 128
+        and 1 <= gpu_memory <= 100
+        and 1 <= gpu_duty <= 100
+        and 1 <= steps <= 100000
         and 0 <= warm <= 1000
         and 1 <= batch <= 512
         and 1 <= seq <= 4096
@@ -193,7 +209,12 @@ def execute(
         )
     if precision == "BF16" and cuda and not torch.cuda.is_bf16_supported():
         raise ValueError("BF16 unavailable")
-    torch.set_num_threads(2)
+    torch.set_num_threads(cpu_threads)
+    if cuda:
+        torch.cuda.set_per_process_memory_fraction(gpu_memory / 100)
+    else:
+        gpu_duty = gpu_memory = None
+    paced = cuda and gpu_duty < 100
     torch.manual_seed(seed)
     dev = device.lower()
     dtype = {"FP32": torch.float32, "BF16": torch.bfloat16, "FP16": torch.float16}[
@@ -278,9 +299,15 @@ def execute(
             total = correct = 0
             for j in range(validation_batches):
                 tx, ty = data.get(-1 - j)
+                if paced:
+                    sync()
+                    validation_start = clock()
                 logits = model(tx)
                 total += loss(logits, ty).item()
                 correct += (logits.argmax(-1) == ty).float().mean().item()
+                if paced:
+                    sync()
+                    pace_gpu(validation_start, gpu_duty)
                 if recorder:
                     recorder.events.clear()
         model.train(train)
@@ -334,7 +361,13 @@ def execute(
     if train and warm:
         initial = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     for _ in range(warm):
+        if paced:
+            sync()
+            warm_start = clock()
         step(x, train)
+        if paced:
+            sync()
+            pace_gpu(warm_start, gpu_duty)
     if train and warm:
         model.load_state_dict(initial)
         opt.zero_grad(set_to_none=True)
@@ -398,7 +431,7 @@ def execute(
         start = clock()
         token, l = step(x, train)
         sync()
-        elapsed = clock() - start
+        elapsed = pace_gpu(start, gpu_duty) if paced else clock() - start
         times.append(elapsed)
         duration += elapsed
         if profile and i == min(steps, 3) - 1:
@@ -483,6 +516,9 @@ def execute(
         trace_enabled=not benchmark,
         mode=mode,
         hardware=hardware,
+        cpu_threads=cpu_threads,
+        gpu_duty=gpu_duty,
+        gpu_memory=gpu_memory,
         packed_projections=packed,
         device=device,
         precision=precision,
@@ -508,7 +544,7 @@ def execute(
         vram=torch.cuda.memory_allocated() if cuda else None,
         peak=torch.cuda.max_memory_allocated() if cuda else None,
         efficiency=rate / statistics.mean(watts)
-        if rate and duration >= 1 and len(watts) > 1 and min(watts) > 0
+        if not paced and rate and duration >= 1 and len(watts) > 1 and min(watts) > 0
         else None,
     )
     emit(result=result)

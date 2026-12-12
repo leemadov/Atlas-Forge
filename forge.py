@@ -1,4 +1,5 @@
 import os, sys, json
+from uuid import uuid4
 from copy import deepcopy
 from telemetry import on_wine
 from storage import atomic_save, check_inputs
@@ -23,6 +24,12 @@ class Forge(QMainWindow):
         area = QGuiApplication.primaryScreen().availableSize()
         self.resize(min(1440, area.width() - 40), min(940, area.height() - 80))
         self.g = preset()
+        self.graph_path = None
+        self.saved_graph = deepcopy(self.g)
+        self.recovery = HOME / "recovery"
+        self.new_draft()
+        self.autotimer = QTimer(self)
+        self.autotimer.timeout.connect(self.autosave)
         self.selected = 2
         self.undo = []
         self.redo = []
@@ -106,7 +113,7 @@ class Forge(QMainWindow):
         toolbar = row(
             button("", self.open, "folder-open", "", "Open architecture"),
             self.name,
-            button("", self.save, "save", "", "Save graph  ·  Ctrl+S"),
+            button("Save", self.save, "save", "", "Save graph  ·  Ctrl+S"),
             button("", self.source, "code-xml", "", "Export PyTorch"),
             QFrame(objectName="divider"),
             button("", lambda: self.history(False), "undo-2", "", "Undo"),
@@ -152,6 +159,7 @@ class Forge(QMainWindow):
             w.valueChanged.connect(self.refresh)
         for key, fn in [
             ("Ctrl+S", self.save),
+            ("Ctrl+Shift+S", self.save_as),
             ("Ctrl+O", self.open),
             ("F5", self.dispatch),
             ("Ctrl+Z", lambda: self.history(False)),
@@ -168,6 +176,8 @@ class Forge(QMainWindow):
         ]:
             QShortcut(QKeySequence(key), self, activated=fn)
         self.monitor = Monitor()
+        self.monitor.interval = self.poll.value()
+        self.poll.valueChanged.connect(lambda ms: setattr(self.monitor, "interval", ms))
         self.monitor.precision = self.precision.currentText()
         self.precision.currentTextChanged.connect(
             lambda value: setattr(self.monitor, "precision", value)
@@ -352,6 +362,7 @@ class Forge(QMainWindow):
                         "outline",
                     ),
                     button("Save graph", self.save, "save", "outline"),
+                    button("Save as…", self.save_as, "save", "outline"),
                     button("Export PyTorch", self.source, "code-xml", "outline"),
                     None,
                 ),
@@ -374,10 +385,95 @@ class Forge(QMainWindow):
             )
         )
 
+    def configure_timer(self):
+        self.autotimer.stop()
+        if self.auto.isChecked():
+            self.autotimer.start(self.period.value() * 1000)
+
     def preferences(self):
+        self.auto = QCheckBox("Autosave recovery copies")
+        self.period = spin(60, 3600, 5)
+        self.period.setSuffix(" s")
+        self.compute = spin(100, 100)
+        self.memory = spin(100, 100)
+        for field in (self.compute, self.memory):
+            field.setSuffix(" %")
+        self.threads = spin(2, max(2, min(128, os.cpu_count() or 2)))
+        self.poll = spin(500, 5000, 100)
+        self.poll.setSuffix(" ms")
+        self.poll.setSingleStep(100)
+        for key, field in dict(
+            autosaveSeconds=self.period,
+            gpuDuty=self.compute,
+            gpuMemory=self.memory,
+            cpuThreads=self.threads,
+            telemetryMs=self.poll,
+            traceSteps=self.steps,
+            benchmarkSteps=self.lab.steps,
+            warmups=self.lab.warm,
+            batchSize=self.batch,
+            sequenceLength=self.seq,
+        ).items():
+            field.setValue(self.settings.value(key, field.value(), type=int))
+            field.valueChanged.connect(
+                lambda value, k=key: self.settings.setValue(k, value)
+            )
+        self.auto.setChecked(self.settings.value("autosave", True, type=bool))
+        self.auto.toggled.connect(lambda on: self.settings.setValue("autosave", on))
+        self.auto.toggled.connect(self.configure_timer)
+        self.auto.toggled.connect(self.period.setEnabled)
+        self.period.setEnabled(self.auto.isChecked())
+        self.period.valueChanged.connect(self.configure_timer)
+        self.configure_timer()
+        self.draft_status = label("", "muted")
+        self.update_draft_status()
+
         return scroll(
             panel(
                 label("Settings", "title"),
+                label("SAVING   /   ARCHITECTURE", "caption"),
+                row(
+                    button("Save   Ctrl+S", self.save, "save", "outline"),
+                    button(
+                        "Save as…   Ctrl+Shift+S",
+                        self.save_as,
+                        "folder-open",
+                        "outline",
+                    ),
+                    button("Recover draft…", self.recover, "undo-2", "outline"),
+                    None,
+                ),
+                row(self.auto, label("Every"), self.period, None),
+                self.draft_status,
+                label(
+                    "Recovery copies keep graph edits separate from saved files. Use Workbench checkpoints for training state.",
+                    "muted",
+                ),
+                label("RESOURCE LIMITS   /   NEXT RUN", "caption"),
+                row(
+                    label("GPU compute target"),
+                    self.compute,
+                    label("CUDA memory cap"),
+                    self.memory,
+                    None,
+                    gap=14,
+                ),
+                label(
+                    "CUDA steps pause between batches to target a duty cycle. Short bursts can reach 100% utilization.",
+                    "muted",
+                ),
+                label(
+                    "Memory cap applies to the PyTorch allocator only. Lower limits may cause out-of-memory errors.",
+                    "muted",
+                ),
+                row(
+                    label("CPU threads"),
+                    self.threads,
+                    label("Sensor interval"),
+                    self.poll,
+                    None,
+                    gap=14,
+                ),
                 label("EXECUTION", "caption"),
                 label(
                     "Restricted · SafeTensors only · custom Python disabled"
@@ -413,7 +509,7 @@ class Forge(QMainWindow):
                 row(button("Toggle theme", self.toggle_theme, "sun", "outline"), None),
                 None,
                 self.brand_logo,
-                label("Atlas Forge    /    Atlas AI     ·     Preview  0.3", "muted"),
+                label("Atlas Forge    /    Atlas AI     ·     Preview  0.3.1", "muted"),
                 pad=30,
                 gap=16,
                 role="surface",
@@ -619,7 +715,7 @@ class Forge(QMainWindow):
         self.weight_mode.blockSignals(True)
         self.weight_mode.setCurrentText(weight_mode(self.g))
         self.weight_mode.blockSignals(False)
-        self.name.setText(self.g["name"])
+        self.update_name()
         try:
             self.a = analyze(self.g, self.batch.value(), self.seq.value())
             self.canvas.rows = self.a["rows"]
@@ -664,6 +760,7 @@ class Forge(QMainWindow):
         if op == "move":
             for i, (x, y) in arg.items():
                 lookup[i].update(x=x, y=y)
+            self.update_name()
             return
         self.clear_weights()
         if op == "add":
@@ -719,8 +816,14 @@ class Forge(QMainWindow):
         if op == "add" and p is None:
             self.canvas.fit()
 
-    def replace(self, g):
-        self.remember()
+    def replace(self, g, path=None, recovered=False):
+        if not self.confirm_changes():
+            return
+        self.new_draft()
+        self.undo.clear()
+        self.redo.clear()
+        self.graph_path = path
+        self.saved_graph = None if recovered else deepcopy(g)
         self.g = g
         self.selected = g["nodes"][0]["id"] if g["nodes"] else None
         self.clear_weights()
@@ -731,18 +834,113 @@ class Forge(QMainWindow):
     def warn(self, text):
         QMessageBox.warning(self, "Atlas Forge", str(text))
 
-    def save(self):
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Save architecture", self.g["name"] + ".json", "JSON (*.json)"
+    def new_draft(self):
+        self.draft = self.recovery / (uuid4().hex + ".json")
+        self.last_draft = None
+
+    def update_name(self):
+        self.name.setText(("• " if self.g != self.saved_graph else "") + self.g["name"])
+        self.name.setToolTip(str(self.graph_path or "Unsaved architecture"))
+
+    def update_draft_status(self):
+        count = sum(1 for _ in self.recovery.glob("*.json"))
+        self.draft_status.setText(f"{count} recovery copies  ·  {self.recovery}")
+        self.draft_status.setWordWrap(True)
+
+    def clear_draft(self):
+        self.last_draft = None
+        try:
+            self.draft.unlink(missing_ok=True)
+            self.update_draft_status()
+        except OSError as error:
+            self.draft_status.setText(str(error))
+
+    def autosave(self):
+        if not self.auto.isChecked():
+            return
+        if self.saved_graph == self.g:
+            if self.last_draft is not None:
+                self.clear_draft()
+            return
+        if self.last_draft == self.g and self.draft.exists():
+            return
+        try:
+            self.recovery.mkdir(exist_ok=True)
+            atomic_save(self.draft, json.dumps(self.g, indent=2))
+            self.last_draft = deepcopy(self.g)
+            self.update_draft_status()
+            self.name.setToolTip(f"Recovery copy saved · {self.draft}")
+        except OSError as error:
+            self.status.setText("Autosave failed")
+            self.draft_status.setText(str(error))
+
+    def recover(self):
+        if not any(self.recovery.glob("*.json")):
+            return QMessageBox.information(
+                self, "Recovery", "No recovery copies found."
+            )
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Recover architecture", str(self.recovery), "JSON (*.json)"
         )
         if path:
-            try:
-                saved = dict(self.g, name=Path(path).stem)
-                atomic_save(path, json.dumps(saved, indent=2))
-                self.g["name"] = saved["name"]
-                self.name.setText(self.g["name"])
-            except Exception as e:
-                self.warn(e)
+            self.load_graph(path, True)
+
+    def confirm_changes(self):
+        if self.g != self.saved_graph:
+            choice = QMessageBox.question(
+                self,
+                "Unsaved architecture",
+                f"Save changes to {self.g['name']}?",
+                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
+                QMessageBox.Save,
+            )
+            if choice == QMessageBox.Save:
+                return self.save()
+            if choice != QMessageBox.Discard:
+                return False
+        self.clear_draft()
+        return True
+
+    def save(self):
+        if not self.graph_path:
+            return self.save_as()
+        try:
+            if (
+                json.loads(self.graph_path.read_text(encoding="utf8"))
+                != self.saved_graph
+            ):
+                return self.save_as()
+        except (OSError, ValueError):
+            return self.save_as()
+        return self.write_graph(self.graph_path)
+
+    def save_as(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save architecture",
+            str(self.graph_path or (Path(self.g["name"]).name + ".json")),
+            "JSON (*.json)",
+        )
+        if not path:
+            return False
+        return self.write_graph(Path(path))
+
+    def write_graph(self, path):
+        try:
+            if path.resolve().parent == self.recovery.resolve():
+                raise ValueError("Choose a destination outside the recovery folder.")
+            saved = dict(self.g, name=path.stem)
+            atomic_save(path, json.dumps(saved, indent=2))
+            self.graph_path = path
+            self.g["name"] = saved["name"]
+            self.saved_graph = deepcopy(self.g)
+            self.clear_draft()
+            self.update_name()
+            self.status.setText("Saved")
+            return True
+        except Exception as error:
+            self.warn(error)
+            return False
 
     def open(self):
         f, _ = QFileDialog.getOpenFileName(
@@ -751,10 +949,14 @@ class Forge(QMainWindow):
             "",
             "Architecture (*.json *.py)",
         )
-        if not f:
-            return
+        if f:
+            self.load_graph(f)
+
+    def load_graph(self, f, recovered=False):
         try:
             path = Path(f)
+            recovered = recovered or path.resolve().parent == self.recovery.resolve()
+            native = path.suffix.lower() == ".json"
             if path.stat().st_size > 5000000:
                 raise ValueError("Architecture file exceeds 5 MB")
             text = path.read_text(encoding="utf8")
@@ -763,6 +965,7 @@ class Forge(QMainWindow):
             else:
                 g = json.loads(text)
             if "model_type" in g:
+                native = False
                 g = hf(g)
             if (
                 g["version"] != 1
@@ -794,7 +997,7 @@ class Forge(QMainWindow):
                 seen.add(n["id"])
             if type(g.get("ternary", False)) != bool:
                 raise ValueError("Invalid ternary setting")
-            self.replace(g)
+            self.replace(g, path if native and not recovered else None, recovered)
         except Exception as e:
             self.warn(e)
 
@@ -887,6 +1090,11 @@ class Forge(QMainWindow):
             output=output,
         )
         self.job.update(self.work.settings())
+        self.job.update(
+            cpu_threads=self.threads.value(),
+            gpu_duty=self.compute.value(),
+            gpu_memory=self.memory.value(),
+        )
         if operation:
             self.job.update(operation=operation, options=options or {})
             self.work.report(operation, "Running…")
@@ -1050,6 +1258,10 @@ class Forge(QMainWindow):
             self.warn(self.err or "Worker exited unexpectedly")
 
     def closeEvent(self, e):
+        if not self.confirm_changes():
+            e.ignore()
+            return
+        self.autotimer.stop()
         self.monitor.requestInterruption()
         self.monitor.wait()
         if self.proc:

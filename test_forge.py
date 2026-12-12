@@ -16,6 +16,24 @@ class Engine(unittest.TestCase):
     def setUpClass(cls):
         torch.set_num_threads(2)
 
+    def test_limits(self):
+        import worker
+
+        with (
+            patch.object(worker, "clock", side_effect=[1.25, 2]),
+            patch.object(worker, "sleep") as pause,
+        ):
+            self.assertEqual(worker.pace_gpu(1, 25), 1)
+            pause.assert_called_once_with(0.75)
+        for kwargs in (dict(gpu_duty=0), dict(cpu_threads=-1), dict(gpu_memory=101)):
+            with self.assertRaises(ValueError):
+                execute(preset(), **kwargs)
+        result = execute(
+            preset(), steps=1, cpu_threads=1, gpu_duty=10, emit=lambda **m: None
+        )
+        self.assertEqual(result["cpu_threads"], 1)
+        self.assertIsNone(result["gpu_duty"])
+
     def test_local_datasets(self):
         from forge_data import Batches
         from safetensors.torch import save_file
@@ -339,6 +357,66 @@ class Desktop(unittest.TestCase):
                 QTest.qWait(270)
                 self.assertGreater(w.trace.pos.value(), 0)
                 self.assertEqual(w.session["CPU · FP32 · Ternary"][0], w.a["ops"] * 2)
+            finally:
+                with patch.object(
+                    forge.QMessageBox,
+                    "question",
+                    return_value=forge.QMessageBox.Discard,
+                ):
+                    w.close()
+                app.processEvents()
+
+    def test_recovery(self):
+        import forge, json
+
+        app = forge.application()
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch.object(forge, "HOME", Path(d)),
+            patch.object(
+                forge.QMessageBox, "question", return_value=forge.QMessageBox.Discard
+            ) as ask,
+        ):
+            w = forge.Forge()
+            path = Path(d) / "design.json"
+            try:
+                w.compute.setValue(45)
+                w.threads.setValue(1)
+                w.period.setValue(15)
+                self.assertEqual(w.autotimer.interval(), 15000)
+                self.assertTrue(w.write_graph(path))
+                w.change("add", ("GELU", None))
+                w.auto.setChecked(False)
+                self.assertFalse(w.autotimer.isActive())
+                w.autosave()
+                self.assertFalse(w.draft.exists())
+                w.auto.setChecked(True)
+                w.autotimer.timeout.emit()
+                self.assertTrue(w.draft.exists())
+                self.assertEqual(len(json.loads(path.read_text())["nodes"]), 6)
+                copy = w.recovery / "backup.json"
+                copy.write_bytes(w.draft.read_bytes())
+                with patch.object(
+                    forge.QFileDialog, "getSaveFileName", side_effect=AssertionError
+                ):
+                    self.assertTrue(w.save())
+                self.assertFalse(w.draft.exists())
+                self.assertEqual(len(json.loads(path.read_text())["nodes"]), 7)
+                w.load_graph(str(copy))
+                self.assertIsNone(w.graph_path)
+                self.assertEqual(len(w.g["nodes"]), 7)
+                ask.return_value = forge.QMessageBox.Cancel
+                self.assertFalse(w.close())
+            finally:
+                ask.return_value = forge.QMessageBox.Discard
+                w.close()
+                app.processEvents()
+            w = forge.Forge()
+            try:
+                self.assertEqual(
+                    (w.compute.value(), w.threads.value(), w.period.value()),
+                    (45, 1, 15),
+                )
             finally:
                 w.close()
                 app.processEvents()
