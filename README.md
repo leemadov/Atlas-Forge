@@ -4,6 +4,16 @@ A local PySide6 architecture editor, PyTorch runner, trace viewer and benchmark 
 
 [Install from source](#install-from-source) · [First session](#first-session) · [Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
+## See Atlas Forge in action
+
+![Atlas Forge moves from the Studio graph through a recorded inference trace](docs/media/trace-demo.gif)
+
+The GIF replays two CPU inference steps on synthetic data. Trace shows the selected layer, sampled activations, attention heatmaps and measured layer timings.
+
+| Architecture Studio | Atlas Trace | Training Workbench |
+| --- | --- | --- |
+| [![Editable Atlas Mini graph in Studio](docs/media/studio.png)](docs/media/studio.png) | [![Attention heatmap and layer timings in Trace](docs/media/trace.png)](docs/media/trace.png) | [![LoRA and microbatch settings in Workbench](docs/media/training.png)](docs/media/training.png) |
+
 ## Quick start
 
 Clone the project and follow the [installation instructions](#install-from-source) for your operating system.
