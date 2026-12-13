@@ -38,7 +38,7 @@ def optimizers(model, name, lr):
         return [torch.optim.AdamW(model.parameters(), lr=lr)]
     if name == "SGD":
         return [torch.optim.SGD(model.parameters(), lr=lr, momentum=0.9, nesterov=True)]
-    if name != "Muon":
+    if name not in ("Muon", "modded-nanoGPT"):
         raise ValueError("Unknown optimizer")
     if not hasattr(torch.optim, "Muon"):
         raise ValueError(
@@ -57,10 +57,34 @@ def optimizers(model, name, lr):
         raise ValueError(
             "Muon needs a hidden matrix such as a Transformer or MoE projection"
         )
+    if name == "modded-nanoGPT":
+        # PyTorch's match_rms_adamw multiplies by 0.2 * sqrt(max(m,n)).
+        # Half the base rate gives the October record's 0.1 * sqrt(max(m,n)).
+        muon = torch.optim.Muon(
+            matrices,
+            lr=lr * 0.5,
+            momentum=0.95,
+            nesterov=True,
+            weight_decay=0,
+            adjust_lr_fn="match_rms_adamw",
+        )
+        muon.param_groups[0]["lr_factor"] = 0.5
+        opts = [muon]
+        if other:
+            opts.append(
+                torch.optim.AdamW(other, lr=lr, betas=(0.9, 0.95), weight_decay=0)
+            )
+        return opts
     opts = [torch.optim.Muon(matrices, lr=lr, adjust_lr_fn="match_rms_adamw")]
     if other:
         opts.append(torch.optim.AdamW(other, lr=lr))
     return opts
+
+
+def set_rate(opts, lr):
+    for opt in opts:
+        for group in opt.param_groups:
+            group["lr"] = lr * group.get("lr_factor", 1)
 
 
 def checkpoint(path, model, opts, signature, step, cuda):

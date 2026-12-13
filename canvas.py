@@ -75,10 +75,20 @@ colors = dict(
 
 
 icons.update(
-    {"Position": "grid-3x3", "Local attention": "network", "State space": "workflow"}
+    {
+        "ModGPT": "layers",
+        "Position": "grid-3x3",
+        "Local attention": "network",
+        "State space": "workflow",
+    }
 )
 colors.update(
-    {"Position": "#62ceba", "Local attention": "#75bbef", "State space": "#82d6ad"}
+    {
+        "ModGPT": "#a793ff",
+        "Position": "#62ceba",
+        "Local attention": "#75bbef",
+        "State space": "#82d6ad",
+    }
 )
 
 
@@ -116,6 +126,7 @@ class Library(QListWidget):
                     "Position",
                     "Linear",
                     "Transformer",
+                    "ModGPT",
                     "Attention",
                     "Feed forward",
                     "MoE",

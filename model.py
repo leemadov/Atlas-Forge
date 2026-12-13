@@ -101,6 +101,8 @@ class Attention(nn.Module):
             return layer(x).view(b, s, -1, self.size).transpose(1, 2)
 
         q, k, v = map(split, (self.query, self.key, self.value))
+        if getattr(self, "qk_norm", False):
+            q, k = F.rms_norm(q, (self.size,)), F.rms_norm(k, (self.size,))
         if self.rope:
             q, k = self.rotate(q), self.rotate(k)
         k, v = [y.repeat_interleave(self.heads // self.kv, dim=1) for y in (k, v)]
@@ -127,6 +129,8 @@ class FeedForward(nn.Module):
 
     def forward(self, x):
         y = self.up(x)
+        if getattr(self, "relu_squared", False):
+            return self.down(F.relu(y).square())
         return self.down(F.silu(self.gate(x)) * y if self.gate else F.gelu(y))
 
 
@@ -144,6 +148,24 @@ class Transformer(nn.Module):
     def forward(self, x):
         x = x + self.attention(self.norm1(x))
         return x + self.ff(self.norm2(x))
+
+
+class ModGPT(nn.Module):
+    """Small October 2024 style modded-nanoGPT residual block."""
+
+    def __init__(self, width, hidden, heads, kv, causal):
+        super().__init__()
+        self.norm = nn.RMSNorm(width, elementwise_affine=False)
+        self.attention = Attention(width, heads, kv, causal, rope=True)
+        self.attention.qk_norm = True
+        self.ff = FeedForward(width, hidden)
+        self.ff.relu_squared = True
+        nn.init.zeros_(self.attention.output.weight)
+        nn.init.zeros_(self.ff.down.weight)
+
+    def forward(self, x):
+        x = x + self.attention(self.norm(x))
+        return x + self.ff(self.norm(x))
 
 
 class MoE(nn.Module):
@@ -231,6 +253,8 @@ def layer(kind, width_in, config, custom):
         return Projection(d, c["width"], bias=False)
     if kind == "Attention":
         return Attention(d, **c)
+    if kind == "ModGPT":
+        return ModGPT(d, **c)
     if kind == "Transformer":
         return Transformer(d, **c)
     if kind == "Feed forward":

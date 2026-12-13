@@ -16,7 +16,7 @@ server = FastMCP(
     "Atlas Forge",
     instructions="Local model tools. Call catalog to discover allowed inputs. Execution uses an isolated restricted worker. Rates estimate forward matrix operations.",
 )
-graphs = {preset(i)["name"]: preset(i) for i in range(5)}
+graphs = {preset(i)["name"]: preset(i) for i in range(6)}
 datasets = {"synthetic": "synthetic", "sample": "sample"}
 checkpoints = {"initial": ""}
 lock = asyncio.Lock()
@@ -91,9 +91,11 @@ async def run_model(
     steps: int = 5,
     warm: int = 2,
     trace: bool = False,
-    optimizer: Literal["AdamW", "nanoGPT (AdamW)", "Muon", "SGD"] = "AdamW",
+    optimizer: Literal[
+        "AdamW", "nanoGPT (AdamW)", "Muon", "modded-nanoGPT", "SGD"
+    ] = "AdamW",
     lr: float | None = None,
-    schedule: Literal["Constant", "Cosine", "Linear", "Step"] = "Constant",
+    schedule: Literal["Constant", "Cosine", "Linear", "Step", "Warmdown"] | None = None,
     seed: int = 42,
 ) -> dict[str, Any]:
     """Benchmark a model or capture a bounded trace summary. Training is ephemeral. No raw inputs or token sequences are returned."""
@@ -226,7 +228,9 @@ async def start_training(
     graph: str = "Atlas Mini",
     dataset: str = "synthetic",
     steps: int = 5,
-    optimizer: Literal["AdamW", "nanoGPT (AdamW)", "Muon", "SGD"] = "AdamW",
+    optimizer: Literal[
+        "AdamW", "nanoGPT (AdamW)", "Muon", "modded-nanoGPT", "SGD"
+    ] = "AdamW",
     lr: float | None = None,
     device: Literal["CPU", "CUDA"] = "CPU",
 ) -> dict[str, Any]:

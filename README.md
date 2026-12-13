@@ -8,6 +8,16 @@ Extract the entire Windows x64 CPU ZIP to a local folder before running **Atlas 
 
 This is a developer preview for small local experiments. It has no production certification. Review [security and deployment](SECURITY.md) for restricted mode and storage. Set ATLAS_RESTRICTED=1 to prevent loading custom Python and require SafeTensors. The Windows archive has been exercised under Wine 10. Optional PyTorch operator profiling is disabled under Wine because the profiler can hang on exit. Normal Trace capture works independently. Native Windows and NVIDIA validation are separate checks.
 
+## modded-nanoGPT in 0.3.4
+
+For a small local example, open Models → modded-nanoGPT Mini, select Sample text and set Settings → Traced steps to 10. Under Workbench → Train choose **modded-nanoGPT**, set Horizon to 10 and click Start training. Use batch 2, sequence length 32, seed 42, FP32 and no clipping. To train another architecture, select the same optimizer on a graph with hidden matrices.
+
+The preset adapts the [October 2024 distributed Muon run](https://github.com/KellerJordan/modded-nanogpt/tree/master/records/track_1_short/2024-10-17_DistributedMuon) to local PyTorch. It uses AdamW with betas (0.9, 0.95) for embeddings, output and nonmatrix parameters, and Nesterov Muon with momentum 0.95 for hidden matrices. Both use zero weight decay. The base learning rate defaults to 0.0036. Muon gets half the base rate before PyTorch's match_rms_adamw scaling, giving a multiplier of 0.1 times the square root of the larger matrix dimension. Warmdown holds the rate for the first 3650/5100 of the horizon and then decreases it linearly to zero. Set Horizon to the total intended training length including steps after resume.
+
+The editable Mini model uses four ModGPT blocks with rotary positions, QK normalization, squared ReLU, zero-initialized residual projections and causal attention. Atlas uses separate token and output weights, a trainable final RMSNorm, byte tokens and PyTorch's Muon implementation. The upstream speedrun's full training stack and performance claims do not apply. DDP is supported. FSDP is unavailable for Muon. Use the Windows package or a PyTorch build providing torch.optim.Muon.
+
+For CLI jobs use `"preset": 5` and `"optimizer": "modded-nanoGPT"`. MCP accepts `"graph": "modded-nanoGPT Mini"` and the same optimizer name. The original nanoGPT architecture, nanoGPT AdamW recipe and standalone Muon remain independently selectable.
+
 ## nanoGPT optimizer preset in 0.3.3
 
 Choose **Workbench → Train → Optimizer → nanoGPT (AdamW)** for any architecture, including Sparse Experts. This implements the [original nanoGPT parameter grouping](https://github.com/karpathy/nanoGPT/blob/master/model.py) and [optimizer defaults](https://github.com/karpathy/nanoGPT/blob/master/train.py). AdamW uses betas (0.9, 0.95), with 0.1 weight decay on rank-two and higher tensors including embeddings, and zero decay on vectors and scalars. Selecting the optimizer sets the editable base learning rate to 0.0006. Atlas schedules, clipping and training duration remain independent. Regular AdamW and Muon are separate choices. The nanoGPT Mini architecture is optional.

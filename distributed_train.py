@@ -3,7 +3,7 @@
 import argparse, os, json
 from atlas_cli import read_job
 from graph import analyze
-from schedules import rate, default_lr
+from schedules import rate, default_lr, default_schedule
 
 
 def train(job, shard=False):
@@ -53,12 +53,12 @@ def train(job, shard=False):
             model = torch.nn.parallel.DistributedDataParallel(
                 model, device_ids=[rank] if cuda else None
             )
-        from training import optimizers
+        from training import optimizers, set_rate
 
         name = job.get("optimizer", "AdamW")
         if shard and name == "nanoGPT (AdamW)":
             raise ValueError("nanoGPT needs original parameter dimensions. Select DDP.")
-        if shard and name == "Muon":
+        if shard and name in ("Muon", "modded-nanoGPT"):
             raise ValueError("Muon requires unsharded matrices. Select DDP.")
         opts = optimizers(
             model if shard else model.module, name, job.get("lr", default_lr(name))
@@ -78,13 +78,11 @@ def train(job, shard=False):
             x, y = [t.chunk(world)[dist.get_rank()].to(device) for t in data.get(step)]
             lr = rate(
                 job.get("lr", default_lr(name)),
-                job.get("schedule", "Constant"),
+                job.get("schedule", default_schedule(name)),
                 step,
                 job.get("horizon", 100),
             )
-            for opt in opts:
-                for group in opt.param_groups:
-                    group["lr"] = lr
+            set_rate(opts, lr)
             model.zero_grad(set_to_none=True)
             loss = torch.nn.functional.cross_entropy(
                 model(x).float().flatten(0, 1), y.flatten()

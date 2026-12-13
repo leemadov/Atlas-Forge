@@ -15,6 +15,7 @@ defaults = {
     "Residual": {},
     "Custom": dict(path=""),
     "Position": dict(context=256),
+    "ModGPT": dict(heads=4, kv=4, hidden=256, causal=True),
     "State space": {},
     "Local attention": dict(heads=4, window=16),
 }
@@ -40,6 +41,7 @@ def preset(which=0):
         "Micro MLP",
         "Sparse Experts",
         "nanoGPT Mini",
+        "modded-nanoGPT Mini",
     ]
     specs = [
         ["Embedding", "LayerNorm", "Attention", "Residual", "Transformer", "Linear"],
@@ -47,6 +49,7 @@ def preset(which=0):
         ["Linear", "GELU", "Linear", "ReLU", "Linear"],
         ["Embedding", "Attention", "MoE", "LayerNorm", "Linear"],
         ["Embedding", "Position", "Transformer", "LayerNorm", "Linear"],
+        ["Embedding", "ModGPT", "RMSNorm", "Linear"],
     ][which]
     nodes = []
     for i, k in enumerate(specs):
@@ -56,7 +59,7 @@ def preset(which=0):
         if k == "Transformer" and which == 1:
             n["config"]["kv"] = 2
             n["repeat"] = 2
-        if k == "Transformer" and which == 4:
+        if k == "ModGPT" or (k == "Transformer" and which == 4):
             n["repeat"] = 4
         if i == len(specs) - 1:
             n["config"]["width"] = 256
@@ -142,6 +145,7 @@ def analyze(g, b=2, s=32):
         in {
             "Linear",
             "Transformer",
+            "ModGPT",
             "Attention",
             "Feed forward",
             "MoE",
@@ -214,17 +218,20 @@ def analyze(g, b=2, s=32):
             check(rows[src[1]]["width"] == d, "Width mismatch")
         if k in ("LayerNorm", "RMSNorm"):
             p = d * (2 if k == "LayerNorm" else 1)
-        if k in ("Attention", "Transformer"):
+        if k in ("Attention", "Transformer", "ModGPT"):
             h, kv = c["heads"], c["kv"]
             check(
                 d % h == 0 and h % kv == 0,
                 "Width ÷ heads and heads ÷ KV must be integers",
             )
-            check(not c.get("llama") or d // h % 2 == 0, "RoPE needs even head width")
+            check(
+                not (c.get("llama") or k == "ModGPT") or d // h % 2 == 0,
+                "RoPE needs even head width",
+            )
             p = 2 * d * (d + d * kv // h)
             f = 2 * p + 4 * s * d
             att = b * h * s * s
-        if k in ("Feed forward", "MoE", "Transformer"):
+        if k in ("Feed forward", "MoE", "Transformer", "ModGPT"):
             e, t = c.get("experts", 1), c.get("top", 1)
             check(t <= e, "Top K exceeds experts")
             ff = (3 if c.get("llama") else 2) * d * c["hidden"]
@@ -260,7 +267,7 @@ def analyze(g, b=2, s=32):
         infer=4 * (total + acts),
         train=16 * total + 4 * acts,
         complexity="O(S²)"
-        if any(n["kind"] in ("Attention", "Transformer") for n in g["nodes"])
+        if any(n["kind"] in ("Attention", "Transformer", "ModGPT") for n in g["nodes"])
         else "O(S)",
     )
 

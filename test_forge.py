@@ -134,7 +134,7 @@ class Engine(unittest.TestCase):
             self.assertEqual(r["weight_mode"], "Ternary")
 
     def test_export(self):
-        for i in range(5):
+        for i in range(6):
             graph = preset(i)
             if i == 1:
                 graph["nodes"][1].update(share=True)

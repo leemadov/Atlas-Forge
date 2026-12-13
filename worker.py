@@ -127,7 +127,7 @@ def execute(
     output="",
     dataset="synthetic",
     lr=None,
-    schedule="Constant",
+    schedule=None,
     horizon=100,
     clip=0.0,
     seed=42,
@@ -149,7 +149,10 @@ def execute(
     gpu_duty=100,
     optimizer="AdamW",
 ):
-    from schedules import default_lr
+    from schedules import default_lr, default_schedule
+
+    if schedule is None:
+        schedule = default_schedule(optimizer)
 
     if lr is None:
         lr = default_lr(optimizer)
@@ -431,9 +434,7 @@ def execute(
     for i in range(steps):
         if train:
             rates.append(training.rate(lr, schedule, offset + i, horizon))
-            for opt in opts:
-                for group in opt.param_groups:
-                    group["lr"] = rates[-1]
+            training.set_rate(opts, rates[-1])
         if (offset + i) and not gen and data.count > 1:
             x, y = data.get(offset + i)
         if cuda and (w := power()) is not None:

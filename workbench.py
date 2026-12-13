@@ -1,7 +1,7 @@
 """Desktop research and training controls. Long operations run in the model process."""
 
 from ui import *
-from schedules import default_lr
+from schedules import default_lr, default_schedule
 import json, math
 from experiments import compare, diagnose, roofline
 from storage import atomic_save
@@ -20,9 +20,12 @@ class Workbench(QWidget):
     def __init__(self, window):
         super().__init__()
         self.host = window
-        self.optimizer = combo(["AdamW", "nanoGPT (AdamW)", "Muon", "SGD"])
+        self.optimizer = combo(
+            ["AdamW", "nanoGPT (AdamW)", "Muon", "modded-nanoGPT", "SGD"]
+        )
         self.optimizer.setToolTip(
             "nanoGPT uses AdamW with β=(0.9, 0.95) and 0.1 weight decay on matrices and higher ranks only.\n"
+            "modded-nanoGPT uses Muon and AdamW with zero decay and a linear warmdown.\n"
             "Muon updates hidden matrices with AdamW for embeddings, output and vectors. SGD uses Nesterov momentum."
         )
         self.optimizer.setCurrentText(window.settings.value("optimizer", "AdamW"))
@@ -33,7 +36,14 @@ class Workbench(QWidget):
         self.optimizer.currentTextChanged.connect(
             lambda name: self.lr.setValue(default_lr(name))
         )
-        self.schedule = combo(["Constant", "Cosine", "Linear", "Step"])
+        self.schedule = combo(["Constant", "Cosine", "Linear", "Step", "Warmdown"])
+        self.schedule.setCurrentText(default_schedule(self.optimizer.currentText()))
+
+        def update_schedule(name):
+            if name == "modded-nanoGPT" or self.schedule.currentText() == "Warmdown":
+                self.schedule.setCurrentText(default_schedule(name))
+
+        self.optimizer.currentTextChanged.connect(update_schedule)
         self.horizon = spin(100)
         self.clip = decimal(0, 0, 1000)
         self.seed = spin(42, 2147483647, 0)

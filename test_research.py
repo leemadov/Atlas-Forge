@@ -179,6 +179,32 @@ class Research(unittest.TestCase):
                     schedule="Cosine",
                 )
 
+    @unittest.skipUnless(hasattr(torch.optim, "Muon"), "Requires torch.optim.Muon")
+    def test_mod_training(self):
+        import training
+
+        g = preset(5)
+        name = "modded-nanoGPT"
+        model = AtlasModel(g)
+        block = model.blocks["1"][0]
+        x = torch.randn(1, 8, 64)
+        torch.testing.assert_close(block(x), x)
+        opts = training.optimizers(model, name, 0.0036)
+        training.set_rate(opts, 0.002)
+        self.assertEqual([o.param_groups[0]["lr"] for o in opts], [0.001, 0.002])
+        self.assertEqual([o.param_groups[0]["weight_decay"] for o in opts], [0, 0])
+        args = dict(
+            mode="Training", seq=16, optimizer=name, horizon=5, dataset="sample"
+        )
+        path = str(self.d / "mod.safetensors")
+        baseline = run(g, steps=5, **args)
+        self.assertEqual(baseline["schedule"], "Warmdown")
+        self.assertLess(baseline["rates"][-1], baseline["rates"][0])
+        a = run(g, steps=3, checkpoint=path, **args)
+        b = run(g, steps=2, resume=path, **args)
+        self.assertEqual(a["losses"] + b["losses"], baseline["losses"])
+        self.assertEqual(b["evaluation"], baseline["evaluation"])
+
     def test_nanogpt_adamw(self):
         from training import optimizers
 
