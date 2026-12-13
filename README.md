@@ -2,6 +2,27 @@
 
 A local PySide6 architecture editor, PyTorch runner, trace viewer and benchmark lab. Python 3.12 recommended. No service, account or network is needed after dependency installation.
 
+[Install from source](#install-from-source) · [First session](#first-session) · [Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+## Quick start
+
+Clone the project and follow the [installation instructions](#install-from-source) for your operating system.
+
+```sh
+git clone https://github.com/leemadov/Atlas-Forge.git
+cd Atlas-Forge
+```
+
+1. Open **Studio** and leave Atlas Mini on CPU with FP32 and synthetic data.
+2. Select **Run** and open **Trace** to inspect activations and layer timings.
+3. Change a layer in Studio and compare runs in **Benchmarks**. Keep input shape, precision and hardware fixed.
+
+The compute counter estimates forward matrix operations per elapsed second. See [Reading measurements](#reading-measurements) before comparing hardware.
+
+## License
+
+Atlas AI publishes the source under the [MIT License](LICENSE). The Atlas AI logo and branding have separate terms. See [distribution notices](NOTICE.md) for branding, fonts, icons and bundled dependencies.
+
 ## Windows executable
 
 Extract the entire Windows x64 CPU ZIP to a local folder before running **Atlas Forge.exe**. Keep the app and runtime directories beside it. Python and the CPU build of PyTorch are included. Run diagnostics.bat to test the packaged runtime. The package is unsigned. Verify its SHA-256 digest before running. For NVIDIA execution use the CUDA worker option below or install from source.
