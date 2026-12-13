@@ -66,6 +66,7 @@ def main():
         "command",
         choices=[
             "template",
+            "queue",
             "inspect",
             "run",
             "trace",
@@ -96,6 +97,10 @@ def main():
             precision="FP32",
             lr=0.001,
         )
+    elif args.command == "queue":
+        from trials import queue
+
+        data = queue(args.file, read_job)
     elif args.command == "ssh":
         # Explicit SSH host and existing remote job only. No implicit file upload.
         if (

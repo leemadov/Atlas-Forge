@@ -511,7 +511,7 @@ class Forge(QMainWindow):
                 row(button("Toggle theme", self.toggle_theme, "sun", "outline"), None),
                 None,
                 self.brand_logo,
-                label("Atlas Forge    /    Atlas AI     ·     Preview  0.3.4", "muted"),
+                label("Atlas Forge    /    Atlas AI     ·     Preview  0.4.0", "muted"),
                 pad=30,
                 gap=16,
                 role="surface",
@@ -1183,7 +1183,10 @@ class Forge(QMainWindow):
                         e.update(step=m["step"], loss=m["loss"], token=m["token"])
                     batch.extend(m["events"])
                 count = m["step"]
-                self.status.setText(f"{count} / {self.job['steps']}")
+                remaining = max(0, self.job["steps"] - count) * m["elapsed"] / count
+                self.status.setText(
+                    f"{count} / {self.job['steps']} · ~{remaining:.1f}s left"
+                )
                 self.stats["TOKENS / S"].setText(f"{m['speed']:,.0f}")
                 if m["ops"] is not None:
                     self.rate = m["ops"] * count / m["elapsed"]

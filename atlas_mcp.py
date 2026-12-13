@@ -92,7 +92,7 @@ async def run_model(
     warm: int = 2,
     trace: bool = False,
     optimizer: Literal[
-        "AdamW", "nanoGPT (AdamW)", "Muon", "modded-nanoGPT", "SGD"
+        "AdamW", "nanoGPT (AdamW)", "Muon", "modded-nanoGPT", "Lion", "Adafactor", "SGD"
     ] = "AdamW",
     lr: float | None = None,
     schedule: Literal["Constant", "Cosine", "Linear", "Step", "Warmdown"] | None = None,
@@ -229,7 +229,7 @@ async def start_training(
     dataset: str = "synthetic",
     steps: int = 5,
     optimizer: Literal[
-        "AdamW", "nanoGPT (AdamW)", "Muon", "modded-nanoGPT", "SGD"
+        "AdamW", "nanoGPT (AdamW)", "Muon", "modded-nanoGPT", "Lion", "Adafactor", "SGD"
     ] = "AdamW",
     lr: float | None = None,
     device: Literal["CPU", "CUDA"] = "CPU",

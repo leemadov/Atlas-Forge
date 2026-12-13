@@ -21,7 +21,15 @@ class Workbench(QWidget):
         super().__init__()
         self.host = window
         self.optimizer = combo(
-            ["AdamW", "nanoGPT (AdamW)", "Muon", "modded-nanoGPT", "SGD"]
+            [
+                "AdamW",
+                "nanoGPT (AdamW)",
+                "Muon",
+                "modded-nanoGPT",
+                "Lion",
+                "Adafactor",
+                "SGD",
+            ]
         )
         self.optimizer.setToolTip(
             "nanoGPT uses AdamW with β=(0.9, 0.95) and 0.1 weight decay on matrices and higher ranks only.\n"
@@ -100,6 +108,11 @@ class Workbench(QWidget):
                 scroll(panel(*items, None, pad=14, gap=12, role="surface")), title
             )
 
+        self.micro = spin(0, 512, 0)
+        self.rank = spin(0, 128, 0)
+        self.patience = spin(0, 1000, 0)
+        self.sdpa = QCheckBox("PyTorch SDPA in benchmarks")
+        self.recompute = QCheckBox("Recompute activations during backward")
         self.curve = plot("Learning rate by step")
         self.curve.setMinimumHeight(105)
         page(
@@ -119,6 +132,22 @@ class Workbench(QWidget):
                 None,
             ),
             action("Start training", self.train),
+        )
+        page(
+            "Memory",
+            label("TRAINING", "caption"),
+            line("Microbatch size", self.micro),
+            label(
+                "0 uses the full batch. Smaller chunks accumulate gradients.", "muted"
+            ),
+            self.recompute,
+            line("LoRA rank · dense weights", self.rank),
+            label("0 trains all weights. Export merges adapters.", "muted"),
+            line("Early stop · validation checks", self.patience),
+            label("0 disables early stopping.", "muted"),
+            label("ATTENTION", "caption"),
+            self.sdpa,
+            label("Trace uses explicit attention to capture heatmaps.", "muted"),
         )
         page(
             "Data",
@@ -171,6 +200,20 @@ class Workbench(QWidget):
             action("Compare projection formats", lambda: self.study("Formats")),
             action(
                 "Search attention and sharing variants", lambda: self.study("Research")
+            ),
+            action(
+                "Probe batch sizes · full batches",
+                lambda: self.study("Batch search", budget=self.budget.value() * 2**20),
+            ),
+            action(
+                "Ablate selected layer · inference",
+                lambda: self.study("Ablate", node=self.host.selected),
+            ),
+            action(
+                "Ablate selected attention head · inference",
+                lambda: self.study(
+                    "Ablate", node=self.host.selected, head=self.head.value()
+                ),
             ),
             action("Compare with saved graph", self.compare),
             action("Analyze roofline measurements", self.roofline),
@@ -258,6 +301,11 @@ class Workbench(QWidget):
 
     def settings(self):
         return dict(
+            microbatch=self.micro.value(),
+            lora_rank=self.rank.value(),
+            patience=self.patience.value(),
+            sdpa=self.sdpa.isChecked(),
+            recompute=self.recompute.isChecked(),
             optimizer=self.optimizer.currentText(),
             lr=self.lr.value(),
             schedule=self.schedule.currentText(),

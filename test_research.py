@@ -235,3 +235,45 @@ class Research(unittest.TestCase):
         model(torch.arange(16)[None]).square().mean().backward()
         torch.optim.SGD(model.parameters(), lr=0.1).step()
         self.assertFalse(torch.equal(before, router))
+
+    def test_memory_controls(self):
+        for name in ("Lion", "Adafactor"):
+            opts = dict(
+                optimizer=name,
+                mode="Training",
+                microbatch=1,
+                lora_rank=4,
+                recompute=True,
+                sdpa=True,
+                dataset="sample",
+            )
+            path = str(self.d / "saved.safetensors")
+            full = run(self.g, steps=3, **opts)
+            self.assertLess(full["trainable"], analyze(self.g)["params"])
+            run(self.g, steps=2, checkpoint=path, **opts)
+            merged = str(self.d / "merged.safetensors")
+            resumed = run(self.g, steps=1, resume=path, output=merged, **opts)
+            self.assertEqual(full["evaluation"], resumed["evaluation"])
+            AtlasModel(self.g).load_state_dict(load_file(merged))
+        args = dict(steps=1, mode="Training", batch=3, optimizer="SGD")
+        a = run(self.g, **args)
+        b = run(self.g, microbatch=2, **args)
+        self.assertAlmostEqual(a["losses"][0], b["losses"][0], places=5)
+        self.assertAlmostEqual(
+            a["evaluation"]["loss"], b["evaluation"]["loss"], places=5
+        )
+
+    def test_probes(self):
+        job = dict(
+            g=self.g, batch=2, seq=8, steps=1, mode="Inference", dataset="sample"
+        )
+        for options in (dict(node=2), dict(node=2, head=0)):
+            r = run_task("Ablate", job, options, lambda **m: None)
+            self.assertNotEqual(r["loss_change"], 0)
+        budget = analyze(self.g, 4, 8)["infer"]
+        self.assertEqual(
+            run_task("Batch search", job, dict(budget=budget), lambda **m: None)[
+                "largest_passing_batch"
+            ],
+            4,
+        )

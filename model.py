@@ -69,7 +69,10 @@ class Projection(nn.Linear):
     quant = "Dense"
 
     def forward(self, x):
-        return F.linear(x, low_precision(self.weight, self.quant), self.bias)
+        out = F.linear(x, low_precision(self.weight, self.quant), self.bias)
+        if hasattr(self, "adapter_a"):
+            out = out + F.linear(F.linear(x, self.adapter_a), self.adapter_b)
+        return out
 
 
 class Attention(nn.Module):
@@ -106,6 +109,9 @@ class Attention(nn.Module):
         if self.rope:
             q, k = self.rotate(q), self.rotate(k)
         k, v = [y.repeat_interleave(self.heads // self.kv, dim=1) for y in (k, v)]
+        if getattr(self, "sdpa", False) and not self.capture:
+            y = F.scaled_dot_product_attention(q, k, v, is_causal=self.causal)
+            return self.output(y.transpose(1, 2).reshape(b, s, w))
         scores = q @ k.transpose(-2, -1) / math.sqrt(self.size)
         if self.causal:
             scores = scores.masked_fill(
@@ -303,6 +309,16 @@ class AtlasModel(nn.Module):
             skip = [outputs[j] for j in src[1:]]
             blocks = self.blocks[str(n["id"])]
             for step in range(n["repeat"]):
-                x = blocks[0 if n["share"] else step](x, *skip)
+                block = blocks[0 if n["share"] else step]
+                if (
+                    getattr(self, "recompute", False)
+                    and self.training
+                    and torch.is_grad_enabled()
+                ):
+                    from torch.utils.checkpoint import checkpoint
+
+                    x = checkpoint(block, x, *skip, use_reentrant=False)
+                else:
+                    x = block(x, *skip)
             outputs[n["id"]] = x
         return x

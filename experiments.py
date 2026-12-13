@@ -129,7 +129,11 @@ def predict(job, budget):
         low, high = 0, maximum
         while low < high:
             mid = (low + high + 1) // 2
-            if fn(mid) <= budget:
+            try:
+                fits = fn(mid) <= budget
+            except ValueError:
+                fits = False
+            if fits:
                 low = mid
             else:
                 high = mid - 1
@@ -166,6 +170,50 @@ def run_task(op, job, options, emit):
         if p
     ):
         raise ValueError("Use a new path for the output")
+    if op == "Ablate":
+        base = dict(job, mode="Inference", benchmark=True, steps=1, warm=0)
+        reports = []
+        for mask in (None, [options["node"], options.get("head")]):
+            r = execute(**base, ablate=mask, emit=lambda **m: None)
+            reports.append(r["evaluation"])
+        return dict(
+            node=options["node"],
+            head=options.get("head"),
+            baseline=reports[0],
+            ablated=reports[1],
+            loss_change=reports[1]["loss"] - reports[0]["loss"],
+        )
+    if op == "Batch search":
+        import torch
+
+        low, high = 0, 512
+        probes = []
+        while low < high:
+            mid = (low + high + 1) // 2
+            emit(progress=f"Testing batch {mid}")
+            try:
+                costs = analyze(job["g"], mid, job["seq"])
+                if (
+                    costs["train"] > 1.5e9
+                    or costs["train" if job["mode"] == "Training" else "infer"]
+                    > options["budget"]
+                ):
+                    high = mid - 1
+                    continue
+                r = execute(
+                    **dict(
+                        job, benchmark=True, batch=mid, steps=2, warm=1, microbatch=0
+                    ),
+                    emit=lambda **m: None,
+                )
+                probes.append(dict(batch=mid, peak=r["peak"], tokens_s=r["tps"]))
+                if r["peak"] is None or r["peak"] <= options["budget"]:
+                    low = mid
+                else:
+                    high = mid - 1
+            except torch.cuda.OutOfMemoryError:
+                high = mid - 1
+        return dict(largest_passing_batch=low, probes=probes)
     if op in ("Optimize", "Formats", "Research"):
         rows = []
         for name, trial in candidates(job, op):

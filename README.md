@@ -8,6 +8,37 @@ Extract the entire Windows x64 CPU ZIP to a local folder before running **Atlas 
 
 This is a developer preview for small local experiments. It has no production certification. Review [security and deployment](SECURITY.md) for restricted mode and storage. Set ATLAS_RESTRICTED=1 to prevent loading custom Python and require SafeTensors. The Windows archive has been exercised under Wine 10. Optional PyTorch operator profiling is disabled under Wine because the profiler can hang on exit. Normal Trace capture works independently. Native Windows and NVIDIA validation are separate checks.
 
+## Training and research tools in 0.4.0
+
+Workbench → Memory controls local training. In Studio set the effective batch size first. Set Microbatch size to split that batch into smaller chunks, weighting each loss by its sample count before a single optimizer step. Zero uses the whole batch. The last chunk may be smaller. Activation recomputation trades additional backward computation for reduced saved activations. Trace still retains diagnostic samples. Validation runs full batches. Architecture estimates and the prototype safety limit remain based on full batches.
+
+For LoRA, attach trusted dense weights, choose a rank from 1 to 128 and train. All built-in projection layers receive adapters with unit scaling. Other weights freeze. Checkpoints retain adapters, optimizer and base model. Models → Train & save weights merges adapters for ordinary inference. Rank zero disables LoRA. This build has no QLoRA. The FLOPS estimate is unavailable with LoRA or recomputation because the graph count excludes their extra operations.
+
+Early stopping counts validation checks without a strictly lower loss. Validation runs on the first, every tenth and last requested step. Zero disables stopping. Stopping retains the last weights and resets patience on a new invocation including resume. The ETA uses timed steps only. Lion uses 0.9 and 0.99 momentum coefficients with no weight decay. Adafactor uses PyTorch defaults with the selected learning rate.
+
+Enable SDPA for benchmarks to let PyTorch choose an available attention backend. Trace uses explicit attention for heatmaps. Memory controls are local worker options. The distributed driver rejects them.
+
+Workbench → Research offers inference ablation. Select a shape-preserving layer in Studio to measure loss with its output replaced by its input. For attention, choose a zero-based head and mask its contribution before the output projection. Both interventions apply across repeats. Ablation uses identical weights and validation data and still executes the underlying computation. Batch search uses a binary search up to 512 within the static budget, with one warmup and two measured full-batch steps per probe. It checks CUDA peak allocation when available. This is a short feasibility test, not a guarantee of long-run stability. CPU budget checks use estimates.
+
+### Local job queue
+
+Use trusted job files. Run `python atlas_cli.py queue queue.json` with a file such as
+
+```json
+{"jobs":["baseline.json","candidate.json"],"seconds":3600}
+```
+
+Generate individual jobs using `python atlas_cli.py template baseline.json` or export benchmark manifests. Paths are relative to the working directory. The queue runs each benchmark in a separate restricted worker, saves successful reports and a summary to a new queue.runs directory, and ranks by validation loss. Use comparable jobs. An optional vram_mib filters the ranking after measurement. Set gpu_memory in each CUDA job for an allocator cap. Queue jobs cannot specify checkpoint, output, operation or profile_path. Use a fresh queue filename for another run. This CLI queue is intended for benchmarking, not saving trained weights.
+
+### Remaining work
+
+- Training research still includes NorMuon, Sophia, optimizer plugins, quantized adapters and distillation.
+- Architecture research still includes MLA, Mamba, hybrid blocks, shared experts, multi-token prediction, adaptive exits, configurable RoPE scaling, native BitNet kernels and reusable subgraphs.
+- Further Trace work includes interactive token paths, deeper neuron and training diagnostics, memory fragmentation and native kernel views.
+- Hardware work includes offloading, torch.compile, verified hardware-specific low precision and FlashAttention dispatch, electricity costing and tuning recommendations.
+- Desktop tooling still includes an editor, terminal, visual project history, remote management, plugin management, online model and dataset browsing and unattended recovery.
+- Predict and bounded search remain experimental. A general autonomous optimizer and isolated kernel development environment are unavailable.
+
 ## modded-nanoGPT in 0.3.4
 
 For a small local example, open Models → modded-nanoGPT Mini, select Sample text and set Settings → Traced steps to 10. Under Workbench → Train choose **modded-nanoGPT**, set Horizon to 10 and click Start training. Use batch 2, sequence length 32, seed 42, FP32 and no clipping. To train another architecture, select the same optimizer on a graph with hidden matrices.

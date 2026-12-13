@@ -148,6 +148,12 @@ def execute(
     gpu_memory=100,
     gpu_duty=100,
     optimizer="AdamW",
+    ablate=None,
+    microbatch=0,
+    lora_rank=0,
+    recompute=False,
+    sdpa=False,
+    patience=0,
 ):
     from schedules import default_lr, default_schedule
 
@@ -229,6 +235,19 @@ def execute(
         precision
     ]
     train = mode == "Training"
+    if not all(
+        type(v) == int and 0 <= v <= limit
+        for v, limit in [(microbatch, 512), (lora_rank, 128), (patience, 1000)]
+    ):
+        raise ValueError("Invalid training controls")
+    if not train:
+        microbatch = lora_rank = patience = 0
+        recompute = False
+    if microbatch > batch:
+        raise ValueError("Microbatch exceeds batch size")
+    if recompute and a["unknown"]:
+        raise ValueError("Recomputation requires built-in layers")
+    sdpa = bool(sdpa and benchmark)
     gen = mode == "Generate"
     root = g["nodes"][0]
     vocab = root["config"].get("vocab")
@@ -268,6 +287,40 @@ def execute(
         if isinstance(m, Attention):
             m.capture_head = capture_head
 
+    if lora_rank:
+        training.adapters(model, lora_rank)
+    model.recompute = recompute
+    for m in model.modules():
+        if isinstance(m, Attention):
+            m.sdpa = sdpa
+    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    if ablate is not None:
+        if mode != "Inference" or not benchmark:
+            raise ValueError("Ablation requires inference benchmark")
+        node_id, head = ablate
+        blocks = model.blocks[str(node_id)]
+        if head is None:
+
+            def bypass(module, args, out):
+                if args[0].shape != out.shape:
+                    raise ValueError("Layer must preserve shape")
+                return args[0]
+
+            for block in blocks:
+                block.register_forward_hook(bypass)
+        else:
+
+            def mask(module, args):
+                t = args[0].clone()
+                t[..., head * size : (head + 1) * size] = 0
+                return (t,)
+
+            attentions = [m for m in blocks.modules() if isinstance(m, Attention)]
+            if not attentions or not 0 <= head < attentions[0].heads:
+                raise ValueError("Select an attention node and valid zero-based head")
+            size = attentions[0].size
+            for attention in attentions:
+                attention.output.register_forward_pre_hook(mask)
     opts = training.optimizers(model, optimizer, lr) if train else []
     data = Batches(
         dataset, batch, seq, vocab, out, dev, dtype, validation_batches, tokenizer
@@ -300,6 +353,14 @@ def execute(
     )
     if train and optimizer != "AdamW":
         signature["optimizer"] = optimizer
+    options = dict(
+        lora_rank=lora_rank,
+        microbatch=microbatch,
+        recompute=recompute,
+        sdpa=sdpa,
+        patience=patience,
+    )
+    signature.update({k: v for k, v in options.items() if v})
     offset = 0
     probabilities = []
 
@@ -341,10 +402,19 @@ def execute(
         with torch.set_grad_enabled(update):
             if update:
                 model.zero_grad(set_to_none=True)
-            z = model(inp)
-            l = loss(z, y) if update else None
+                l = 0
+                for chunk, target in zip(
+                    inp.split(microbatch or batch), y.split(microbatch or batch)
+                ):
+                    part = loss(model(chunk), target) * (len(chunk) / len(inp))
+                    if not torch.isfinite(part.detach()):
+                        raise ValueError("Non-finite training loss")
+                    part.backward()
+                    l = l + part.detach()
+            else:
+                z = model(inp)
+                l = None
             if update:
-                l.backward()
                 if clip:
                     torch.nn.utils.clip_grad_norm_(
                         model.parameters(), clip, error_if_nonfinite=True
@@ -406,6 +476,14 @@ def execute(
             return info.get("Power")
 
     recorder = None if benchmark else Recorder(model, cuda)
+    if (
+        recorder
+        and microbatch
+        and ((batch + microbatch - 1) // microbatch)
+        * sum(n["repeat"] for n in g["nodes"])
+        > 128
+    ):
+        raise ValueError("Reduce microbatch count or use benchmarks")
     if recorder and (
         len(g["nodes"]) > 128 or sum(n["repeat"] for n in g["nodes"]) > 128
     ):
@@ -418,7 +496,9 @@ def execute(
     validation = []
     watts = []
     duration = 0
-    operations = None if a["unknown"] or (gen and prompt) else a["ops"]
+    operations = (
+        None if lora_rank or recompute or a["unknown"] or (gen and prompt) else a["ops"]
+    )
     if profile:
         activities = [torch.profiler.ProfilerActivity.CPU]
         if cuda:
@@ -429,6 +509,8 @@ def execute(
         profiler.start()
     rates = []
     metrics = {}
+    best = float("inf")
+    stale = 0
     if profile_path and profile:
         emit(status="Recording profiler timeline")
     for i in range(steps):
@@ -466,6 +548,8 @@ def execute(
                         events = recorder.collect()
                     metrics = evaluate()
                     validation.append([i + 1, metrics["loss"]])
+                    stale = 0 if metrics["loss"] < best else stale + 1
+                    best = min(best, metrics["loss"])
                     if recorder:
                         recorder.events.clear()
                     model.train()
@@ -473,6 +557,9 @@ def execute(
                 events = recorder.collect()
         elif recorder:
             events = recorder.collect()
+        stopping = bool(patience and stale >= patience)
+        if stopping:
+            steps = i + 1
         if checkpoint and ((i + 1) % interval == 0 or i + 1 == steps):
             training.checkpoint(
                 checkpoint, model, opts, signature, offset + i + 1, cuda
@@ -490,9 +577,13 @@ def execute(
                 token=tokens[-1] if gen else None,
                 speed=batch * (i + 1) * (1 if gen else seq) / duration,
             )
+        if stopping:
+            break
     if not train and not gen:
         metrics = evaluate()
     if output:
+        if lora_rank:
+            training.merge_adapters(model)
         import tempfile
         from safetensors.torch import save_file
 
@@ -514,6 +605,9 @@ def execute(
     rate = operations * steps / duration if operations is not None else None
     result = dict(
         name=g["name"],
+        **options,
+        trainable=trainable,
+        early_stopped=stopping,
         graph_hash=signature["graph"],
         optimizer=optimizer if train else None,
         seed=seed,

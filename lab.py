@@ -200,6 +200,11 @@ class Lab(QWidget):
                 "steps",
                 "warm",
                 "optimizer",
+                "microbatch",
+                "lora_rank",
+                "recompute",
+                "sdpa",
+                "patience",
                 "lr",
                 "clip",
                 "seed",
@@ -312,7 +317,7 @@ class Lab(QWidget):
         r = runs[0]
         diff = [
             k
-            for k in "hardware device precision batch seq dataset warm steps mode torch weights weight_mode cpu_threads gpu_duty gpu_memory trace_enabled packed_projections validation_batches optimizer lr schedule seed clip horizon start_step".split()
+            for k in "hardware device precision batch seq dataset warm steps mode torch weights weight_mode cpu_threads gpu_duty gpu_memory trace_enabled packed_projections validation_batches optimizer microbatch lora_rank recompute sdpa patience lr schedule seed clip horizon start_step".split()
             if any(a.get(k) != r.get(k) for a in runs)
         ]
         self.details.setText(

@@ -7,6 +7,10 @@ from schedules import rate, default_lr, default_schedule
 
 
 def train(job, shard=False):
+    if any(
+        job.get(k) for k in ("microbatch", "lora_rank", "patience", "recompute", "sdpa")
+    ):
+        raise ValueError("Memory controls require a local worker")
     import torch
     import torch.distributed as dist
     from model import AtlasModel

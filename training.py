@@ -24,7 +24,56 @@ def architecture(g):
 from schedules import rate
 
 
+class Lion(torch.optim.Optimizer):
+    def __init__(self, params, lr):
+        super().__init__(params, dict(lr=lr))
+
+    @torch.no_grad()
+    def step(self):
+        for group in self.param_groups:
+            for p in group["params"]:
+                if p.grad is None:
+                    continue
+                state = self.state[p]
+                if not state:
+                    state["momentum"] = torch.zeros_like(p)
+                m = state["momentum"]
+                p.add_(m.lerp(p.grad, 0.1).sign_(), alpha=-group["lr"])
+                m.lerp_(p.grad, 0.01)
+
+
+def adapters(model, rank):
+    from model import Projection
+
+    model.requires_grad_(False)
+    for layer in model.modules():
+        if isinstance(layer, Projection):
+            if layer.quant != "Dense":
+                raise ValueError("LoRA requires dense weights")
+            layer.adapter_a = torch.nn.Parameter(
+                layer.weight.new_empty(rank, layer.in_features)
+            )
+            torch.nn.init.kaiming_uniform_(layer.adapter_a, a=5**0.5)
+            layer.adapter_b = torch.nn.Parameter(
+                layer.weight.new_zeros(layer.out_features, rank)
+            )
+    if not any(p.requires_grad for p in model.parameters()):
+        raise ValueError("LoRA needs built-in projection layers")
+
+
+@torch.no_grad()
+def merge_adapters(model):
+    for layer in model.modules():
+        if hasattr(layer, "adapter_a"):
+            layer.weight.add_(layer.adapter_b @ layer.adapter_a)
+            del layer.adapter_a, layer.adapter_b
+
+
 def optimizers(model, name, lr):
+    if name == "Lion":
+        return [Lion(model.parameters(), lr)]
+    if name == "Adafactor":
+        return [torch.optim.Adafactor(model.parameters(), lr=lr)]
     if name == "nanoGPT (AdamW)":
         groups = [
             {"params": [], "weight_decay": 0.1},
